@@ -17,13 +17,13 @@ from .external import DirectorySource, OpenResult, Source, open_table
 from .formula import FormulaError, parse_formula
 from .model import Chart, Column, Doc, Link, Note, SqlLine, Table, TableData
 from .parse import parse, verify_ok
-from .sql import apply_sql, match_kind
+from .sql import Applied, Statement, apply_sql, check_sql_references, match_kind, read_script
 
 __version__ = "0.1.0"
 SPEC_VERSION = "0.1"
 
 __all__ = [
-    "ArchiveResult", "CODES", "Chart", "Column", "CommentInfo", "Diagnostic", "DirectorySource", "Doc", "FAIL",
+    "Applied", "ArchiveResult", "CODES", "Statement", "check_sql_references", "read_script", "Chart", "Column", "CommentInfo", "Diagnostic", "DirectorySource", "Doc", "FAIL",
     "FormulaError", "Link", "Loaded", "Note", "OpenResult", "ParseFail", "Source", "SqlLine", "Table", "TableData",
     "WARN", "apply_sql", "describe_csv", "load", "match_kind", "open_table", "parse", "parse_archive",
     "parse_formula", "verify_ok",
@@ -33,18 +33,23 @@ __all__ = [
 class Loaded:
     """A file read from disk with its external data opened: what `txtab verify` checks."""
 
-    def __init__(self, path: str, doc: Doc, archive: Optional[ArchiveResult], opened: dict[int, OpenResult]):
+    def __init__(self, path: str, doc: Doc, archive: Optional[ArchiveResult], opened: dict[int, OpenResult],
+                 source: Optional[Source] = None, sql_diagnostics: Optional[list[Diagnostic]] = None):
         self.path = path
         self.doc = doc
         self.archive = archive
         self.opened = opened
+        self.source = source
+        """Where reference= files are read from: the folder of the file, or the archive."""
+        self.sql_diagnostics = sql_diagnostics or []
+        """sql-reference-not-found for reference= scripts that are missing."""
 
     @property
     def diagnostics(self) -> list[Diagnostic]:
         out = list(self.doc.diagnostics)
         for r in self.opened.values():
             out.extend(d for d in r.diagnostics if d not in out)
-        return out
+        return out + self.sql_diagnostics
 
     @property
     def gap(self) -> Optional[str]:
@@ -75,8 +80,10 @@ def load(path: Union[str, os.PathLike], open_data: bool = True) -> Loaded:
         opened = dict(archive.opened)
     else:
         doc, source, opened = parse(data), outside, {}
+    sql_diagnostics = []
     if open_data and doc.ok and source is not None:
         for t in doc.tables:
             if t.reference is not None and t.index not in opened:
                 opened[t.index] = open_table(t, source)
-    return Loaded(path, doc, archive, opened)
+        sql_diagnostics = check_sql_references(doc, source)
+    return Loaded(path, doc, archive, opened, source, sql_diagnostics)

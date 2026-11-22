@@ -78,8 +78,11 @@ class SqlLine:
     version: Optional[str]
     known: bool
     statement: str
+    """The inline statement; '' when the line names a script with reference=."""
     table: int
     """Zero-based table index, -1 for the file block."""
+    reference: Optional[str] = None
+    """The .sql file named by reference=, or None for an inline statement."""
 
 
 @dataclass

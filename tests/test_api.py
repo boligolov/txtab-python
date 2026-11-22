@@ -32,9 +32,9 @@ def test_parse_orders():
 
 def test_sql():
     doc = txtab.parse(ORDERS)
-    lines, warnings = txtab.apply_sql(doc, "mysql")
-    assert [x.token for x in lines] == ["mysql-8.4"]
-    assert [w.code for w in warnings] == ["sql-dialect-family"]
+    applied = txtab.apply_sql(doc, "mysql")
+    assert [x.token for x in applied.lines] == ["mysql-8.4"]
+    assert [w.code for w in applied.warnings] == ["sql-dialect-family"]
 
 
 def test_fail_stops():

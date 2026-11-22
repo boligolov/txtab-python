@@ -52,7 +52,7 @@ _reg(WARN, "never", "agg-arity-mismatch", "agg-mismatch")
 # sql
 _reg(FAIL, "-", "sql-dialect-missing")
 _reg(WARN, "-", "sql-unknown-dialect", "sql-dialect-family", "sql-version-mismatch", "sql-no-match")
-_reg(WARN, "never", "ddl-column-mismatch")
+_reg(WARN, "never", "ddl-column-mismatch", "sql-reference-not-found")
 # notes and links
 _reg(FAIL, "-", "note-malformed", "note-missing-text", "note-row-and-key", "link-malformed", "link-missing-href",
      "link-missing-address", "link-row-and-key")

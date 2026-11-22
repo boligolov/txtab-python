@@ -36,9 +36,11 @@ Parsing bytes, without the file system:
 
 ```python
 doc = txtab.parse(data)                       # Doc: recognized, ok, error, diagnostics, tables, …
-lines, warnings = txtab.apply_sql(doc, "postgres-17")    # pre-data, then post-data, in file order
+applied = txtab.apply_sql(doc, "postgres-17")            # applied.statements: pre-data, then post-data, in file order
 text = txtab.describe_csv(csv_text, "orders.csv")        # plain CSV → a .txtab that describes it
 ```
+
+`apply_sql` takes `source=` for `sql-* <dialect> reference=<file>.sql` lines; `load()` keeps its own as `f.source`. A script that cannot be read is skipped with a `sql-reference-not-found` warning, which `load()` also adds to `f.diagnostics`.
 
 Values are strings as written in the file (after CSV unquoting). Nulls are empty fields or the table's `null=` marker: `table.is_null(value)`. The parser never converts types or substitutes `default=`, as the spec requires.
 

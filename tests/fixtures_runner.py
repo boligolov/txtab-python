@@ -142,11 +142,13 @@ def check(entry: dict) -> tuple[str, list[str]]:
     for sec, n in (x.get("sql") or {}).items():
         eq(f"sql.{sec}", sum(1 for line in doc.sql if line.section == sec.replace("_", "-")), n)
     if "apply" in x:
-        lines, warnings = apply_sql(doc, x["apply"]["target"])
+        applied = apply_sql(doc, x["apply"]["target"], source=source)
         if "order" in x["apply"]:
-            eq("apply.order", [line.line for line in lines], x["apply"]["order"])
+            eq("apply.order", [line.line for line in applied.lines], x["apply"]["order"])
         if "warnings" in x["apply"]:
-            eq("apply.warnings", sorted(w.code for w in warnings), sorted(x["apply"]["warnings"]))
+            eq("apply.warnings", sorted(w.code for w in applied.warnings), sorted(x["apply"]["warnings"]))
+        if "references" in x["apply"]:
+            eq("apply.references", applied.references, x["apply"]["references"])
     for key, want in (x.get("open") or {}).items():
         t = doc.table(key) or (doc.table(int(key)) if str(key).isdigit() else None)
         if t is None:

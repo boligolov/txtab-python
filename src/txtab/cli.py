@@ -66,12 +66,12 @@ def cmd_sql(args: argparse.Namespace) -> int:
     if not f.doc.ok:
         _err(f"{args.file}: {f.doc.error or 'not a Text Tables file'}")
         return 1
-    lines, warnings = apply_sql(f.doc, args.dialect, strict=args.strict, section=args.section)
-    for w in warnings:
+    applied = apply_sql(f.doc, args.dialect, strict=args.strict, section=args.section, source=f.source)
+    for w in applied.warnings:
         _err(f"{args.file}{f':{w.line}' if w.line else ''}: {w.severity} {w.code}: {w.message}")
-    for line in lines:
-        stmt = line.statement.rstrip()
-        print(stmt if stmt.endswith(";") else stmt + ";")
+    for s in applied.statements:
+        text = s.text.rstrip()
+        print(text if text.endswith(";") else text + ";")
     return 0
 
 

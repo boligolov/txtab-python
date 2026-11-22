@@ -573,7 +573,17 @@ class _Parser:
             dialect, version, known = split_dialect(token)
             if not known:
                 d.append(diag("sql-unknown-dialect", f"unknown SQL dialect {token}", ln, ti))
-            line = SqlLine(ln, kw[4:], token, dialect, version, known, statement, t.index if t else -1)
+            reference = None
+            # sql.md#external-scripts-reference: a single reference=<path> token instead of a statement
+            if statement.startswith("reference="):
+                pairs, err = tokenize_kv(statement)
+                if err or len(pairs) != 1:
+                    _fail("kv-malformed", err or "reference= must be the only token after the dialect", ln, ti)
+                reference = pairs[0][1]
+                if not reference or reference_escapes(reference):
+                    _fail("reference-escapes-dir", f"reference={reference}", ln, ti)
+                statement = ""
+            line = SqlLine(ln, kw[4:], token, dialect, version, known, statement, t.index if t else -1, reference)
             doc.sql.append(line)
             if t:
                 t.sql.append(line)
