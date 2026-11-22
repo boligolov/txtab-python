@@ -1,4 +1,4 @@
-"""Runs txtab against the shared corpus (texttables/fixtures/fixtures.yaml, see plan/02-fixtures.md).
+"""Runs txtab against the shared corpus (texttables/fixtures/fixtures.yaml, see fixtures/README.md).
 
     python tests/fixtures_runner.py [filter]        # or: pytest
 
