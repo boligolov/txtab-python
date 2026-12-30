@@ -203,11 +203,13 @@ class Table:
         self.unique: list[list[str]] = []
         self.index: list[list[str]] = []
         self.foreign_keys: list[dict] = []
-        """{"columns", "table", "target"} and, when written, "on_delete"."""
+        """{"columns", "table", "target"} and, when written, "on_delete" and "on_update"."""
         self.labels: dict[str, dict[str, str]] = {}
         self.aggregates: dict[str, list[str]] = {}
         self.parsed: dict[str, list] = {}
         self.links: dict[str, list[Optional[str]]] = {}
+        self.limits: dict[str, dict[str, str]] = {}
+        """By column, its constraints that make sense: min, max, len-min, len-max, pattern."""
         self.by_name = False
         """The data is in column files: their names are the header row, and columns bind by name."""
         # lines kept until the whole file is read
@@ -582,7 +584,7 @@ def _parse(doc, data, raw1, base_dir):
 
     def foreign_key(payload, line):
         a = check_keys("foreign-key", kv("foreign-key", payload, line), line)
-        fk = {"columns": a["columns"].split(",") if "columns" in a else None, "references": a.get("references"), "on-delete": a.get("on-delete")}
+        fk = {"columns": a["columns"].split(",") if "columns" in a else None, "references": a.get("references"), "on-delete": a.get("on-delete"), "on-update": a.get("on-update")}
         return line, fk
 
     def directive(s, line, block_meta, table):
@@ -955,14 +957,14 @@ def resolve_keys(doc, warn):
                 warn("references-unresolved", a.line, a["references"])
             elif "references" in a:
                 tn, _, cols = a["references"].partition(".")
-                fks.append(([a["name"]], tn, cols.split(",") if cols else None, None, a.line))
+                fks.append(([a["name"]], tn, cols.split(",") if cols else None, {}, a.line))
         for line, fk in t.fk_lines:
             if fk["columns"] is None or fk["references"] is None:
                 warn("references-unresolved", line)
                 continue
             tn, _, cols = fk["references"].partition(".")
-            fks.append((fk["columns"], tn, cols.split(",") if cols else None, fk["on-delete"], line))
-        for cols, tn, target, on_delete, line in fks:
+            fks.append((fk["columns"], tn, cols.split(",") if cols else None, {k: fk[k.replace("_", "-")] for k in ("on_delete", "on_update") if fk[k.replace("_", "-")]}, line))
+        for cols, tn, target, actions, line in fks:
             tt = by_name.get(tn)
             if tt is not None and target is None:
                 target = tt.primary_key
@@ -970,7 +972,7 @@ def resolve_keys(doc, warn):
                     or not set(cols) <= declared(t) or not set(target) <= declared(tt)):
                 warn("references-unresolved", line, tn)
                 continue
-            t.foreign_keys.append({"columns": cols, "table": tn, "target": target, **({"on_delete": on_delete} if on_delete else {})})
+            t.foreign_keys.append({"columns": cols, "table": tn, "target": target, **actions})
 
 
 def check_primary_keys(doc):

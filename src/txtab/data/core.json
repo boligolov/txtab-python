@@ -69,6 +69,7 @@
     "default-by": {"one_of": ["now", "today", "uuid"], "meaning": "now: the moment of insertion; today: its date; uuid: a random UUID"},
     "on-delete": {"one_of": ["no-action", "restrict", "cascade", "set-null", "set-default"]},
     "sql-type": {"pattern": "[a-z][a-z0-9]*(-[0-9][0-9A-Za-z.]*)? +[^ ].*", "meaning": "a SQL dialect (sql.dialects), a space, a type in that dialect"},
+    "sql-name": {"pattern": ".+", "meaning": "a name in a database, any text but an empty one"},
     "enum": {"meaning": "values separated by |"},
     "path": {"pattern": ".+", "unsafe_patterns": ["/.*", ".*\\\\.*", "[A-Za-z][A-Za-z0-9+.-]*:.*"], "meaning": "relative path with / between segments; never above the .txtab file's directory through .."},
     "encoding": {"utf8_labels": ["utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8"], "meaning": "a label of the WHATWG Encoding Standard, case-insensitive; utf8_labels are those of UTF-8"}
@@ -91,7 +92,7 @@
       "payload": "tokens",
       "example": "# texttables=1 delim=tab null=NULL",
       "unknown_key": "key-unknown",
-      "misplaced_keys": ["name", "schema", "description", "rows", "header", "primary-key", "reference", "encoding"],
+      "misplaced_keys": ["name", "schema", "sql-name", "description", "rows", "header", "primary-key", "reference", "encoding"],
       "keys": {
         "texttables": {"kind": "text", "required": true, "meaning": "The version, always the first token. Other than 1: version-unknown."},
         "delim": {"kind": "delim", "meaning": "Delimiter for tables that do not write their own. When not written: see native and described."},
@@ -109,6 +110,7 @@
       "keys": {
         "name": {"kind": "identifier", "invalid": "table-name-invalid", "meaning": "Unique in the file"},
         "schema": {"kind": "identifier", "invalid": "table-name-invalid", "meaning": "Database schema the table is in; not part of its name in this file"},
+        "sql-name": {"kind": "sql-name", "meaning": "The table's name in a database instead of name; everything in the file uses name"},
         "description": {"kind": "text", "meaning": "What the table holds, free text"},
         "rows": {"kind": "uint", "meaning": "Number of data records, header row not counted"},
         "header": {"kind": "flag", "default": "1", "meaning": "1: the first record is the header row; 0: there is none"},
@@ -138,6 +140,7 @@
         "default-by": {"kind": "default-by", "invalid": "default-by-unknown", "excludes": ["default", "identity"], "meaning": "The same, computed at insertion"},
         "identity": {"kind": "flag", "default": "0", "excludes": ["default", "default-by"], "meaning": "1: the database numbers new records"},
         "sql-type": {"kind": "sql-type", "list": true, "invalid": "sql-malformed", "meaning": "The type in one database, for that dialect instead of type"},
+        "sql-name": {"kind": "sql-name", "meaning": "The column's name in a database instead of name; everything in the file uses name"},
         "unit": {"kind": "text", "meaning": "Unit of measurement, ISO 4217 currency code, a/b for per unit, or @column for a unit per row"},
         "index": {"kind": "uint", "required_with_header": {"0": "column-missing-index"}, "meaning": "Zero-based position; ignored with header=1"},
         "null": {"kind": "text", "list": true, "meaning": "Null marker of this column, in addition to the table's"},
@@ -156,7 +159,8 @@
       "keys": {
         "columns": {"kind": "identifiers", "required": true, "missing": "references-unresolved", "meaning": "Columns of this table"},
         "references": {"kind": "target", "required": true, "missing": "references-unresolved", "meaning": "Target table, by its primary key, or the listed columns of it"},
-        "on-delete": {"kind": "on-delete", "default": "no-action", "meaning": "What happens to a record when the one it refers to is deleted"}
+        "on-delete": {"kind": "on-delete", "default": "no-action", "meaning": "What happens to a record when the one it refers to is deleted"},
+        "on-update": {"kind": "on-delete", "default": "no-action", "meaning": "What happens to a record when the key it refers to changes"}
       }
     },
     "unique": {

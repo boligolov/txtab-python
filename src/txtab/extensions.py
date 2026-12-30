@@ -200,7 +200,8 @@ def apply(doc: Doc, names: Iterable[str]) -> None:
             sizes(doc, t, cols)
         if "constraints" in names:
             for c in cols:
-                constraints(doc, c)
+                if ok := constraints(doc, c):
+                    t.limits[name_of(c[1])] = {k: c[1][k] for k in ok}
         if "analytics" in names:
             analytics(doc, t, cols)
 
@@ -351,7 +352,7 @@ def constraints(doc, c):
         else:
             doc.report(d["invalid"], a.line, f"{k}, {name_of(a)}")
     if vals is None:
-        return
+        return ok
     some = [v for v in vals if v is not None]
     parts = [x for v in some for x in split(v)]
 
@@ -371,6 +372,7 @@ def constraints(doc, c):
     for k, v in ok.items():
         if broken[k](v):
             doc.report("constraint-violation", a.line, f"{k}, {name_of(a)}")
+    return ok
 
 
 def analytics(doc, t, cols):

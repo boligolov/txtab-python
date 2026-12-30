@@ -68,6 +68,7 @@ txtab.sql_for(doc, "postgres")                 # what is written in the file for
 txtab.sql_for(doc, "postgres", "sql-dql")      # only the queries
 
 s = txtab.script(doc, "postgres")              # CREATE TABLE from the description, with the file's own SQL in its place
+txtab.script(doc, "postgres", schemas=True)     # each table in its schema=; without it they go where the connection points
 s.before, s.after, s.notes                     # statements before and after the data, and what the database cannot do
 for q in txtab.statements(doc, s): ...         # the same with INSERT statements for the data, in the order to run them
 ```

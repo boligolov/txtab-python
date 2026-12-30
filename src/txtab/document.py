@@ -103,7 +103,7 @@ def table(doc: Doc, t: Table) -> list[str]:
     names = lambda cs: ", ".join(map(code, cs))
     keys_ = [f"- Primary key: {names(t.primary_key)}"] if t.primary_key else []
     keys_ += [f"- Unique: {names(u)}" for u in t.unique]
-    keys_ += [f"- {names(f['columns'])} → {code(f['table'])} ({names(f['target'])})" + (f", on delete: {f['on_delete']}" if "on_delete" in f else "") for f in t.foreign_keys]
+    keys_ += [f"- {names(f['columns'])} → {code(f['table'])} ({names(f['target'])})" + "".join(f", {k.replace('_', ' ')}: {f[k]}" for k in ("on_delete", "on_update") if k in f) for f in t.foreign_keys]
     out += [*keys_, ""] if keys_ else []
     mine = notes([n for n in doc.notes if n["table"] == t.position], t.primary_key or [])
     out += ["### Notes", "", *mine] if mine else []

@@ -128,7 +128,7 @@ def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
         return count, plan
 
 
-ORDER = ["name", "title", "type", "unsigned", "required", "unique", "null", "escape", "enum", "default", "default-by", "identity", "sql-type", "unit", "description"]
+ORDER = ["name", "title", "sql-name", "type", "unsigned", "required", "unique", "null", "escape", "enum", "default", "default-by", "identity", "sql-type", "unit", "description"]
 OTHERS = {*CORE["lines"]["column"]["keys"], *(k for x in EXTENSIONS.values() for k in x.get("column", {}))} - set(ORDER)
 """Attributes that follow in the order they are given."""
 OWN = {"name", "rows", "header", "delim", "quote", "null", "reference", "encoding", "storage"}

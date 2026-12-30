@@ -7,10 +7,10 @@ from txtab import ddl
 from txtab.write import NewTable, WriteError, write_tables
 
 
-def sql(path: pathlib.Path, dialect: str):
+def sql(path: pathlib.Path, dialect: str, schemas: bool = False):
     """-> the bytes of the .sql file, None when the tables cannot be made; and whether anything was reported"""
     try:
-        s = ddl.script(txtab.load(path), dialect)
+        s = ddl.script(txtab.load(path), dialect, schemas)
     except ddl.DdlError:
         return None, False
     text = "".join(q + ";\n" for q in s.before) + "-- data\n" + "".join(q + ";\n" for q in s.after)

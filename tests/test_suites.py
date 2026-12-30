@@ -21,7 +21,7 @@ def entries(suite):
 @pytest.mark.parametrize("e", entries("sql"), ids=lambda e: e["id"])
 def test_sql(e, dialect):
     path = SPEC / "fixtures" / "sql" / e["id"]
-    text, reported = suites.sql(path, dialect)
+    text, reported = suites.sql(path, dialect, e.get("schemas", False))
     assert (text is None) == (dialect in e.get("refused", []))
     if text is not None:
         assert text == path.with_suffix(f".{dialect}.sql").read_bytes()

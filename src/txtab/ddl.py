@@ -46,6 +46,27 @@ class Script:
     notes: list[str] = field(default_factory=list)
     order: list[str] = field(default_factory=list)
     """The tables in the order to fill them."""
+    schemas: bool = False
+    """The tables are in the schemas of the file."""
+
+
+def kept_as_text(col, db):
+    """Does the database keep the values as text, so that it cannot compare them?"""
+    b, p, s, _ = parse_type(col["type"])
+    return bool(rule(col, db, b, p, s).get("text"))
+
+
+def rule(col, db, b, p, s, key=False):
+    """The rule for a type that is no array, with its SQL filled in."""
+    given = {k: v for k, v in zip(PARAMS.get(b, []), (p, s)) if v is not None}
+    if "precision" in given:
+        given.setdefault("scale", 0)
+    rules = RULES[db]["types"][b + " unsigned" if b in INT and col.get("unsigned") else b]
+    for r in rules if isinstance(rules, list) else [rules]:
+        r = {"sql": r} if isinstance(r, str) else r
+        if set(r.get("with", ())) <= set(given) and all(given[k] <= m for k, m in r.get("max", {}).items() if k in given) and (key or not r.get("key")):
+            return {**r, "sql": r["sql"].format(**given)}
+    raise DdlError(f"{col['name']}: no type for {col['type']} in {db}")
 
 
 def sqltype(col, db, notes, key=False):
@@ -60,17 +81,10 @@ def sqltype(col, db, notes, key=False):
             note(r["note"])
             return r["sql"]
         return r.replace("{type}", sqltype({**col, "type": col["type"][:-2]}, db, notes))
-    given = {k: v for k, v in zip(PARAMS.get(b, []), (p, s)) if v is not None}
-    if "precision" in given:
-        given.setdefault("scale", 0)
-    rules = types[b + " unsigned" if b in INT and col.get("unsigned") else b]
-    for r in rules if isinstance(rules, list) else [rules]:
-        r = {"sql": r} if isinstance(r, str) else r
-        if set(r.get("with", ())) <= set(given) and all(given[k] <= m for k, m in r.get("max", {}).items() if k in given) and (key or not r.get("key")):
-            if "note" in r:
-                note(r["note"])
-            return r["sql"].format(**given)
-    raise DdlError(f"{col['name']}: no type for {col['type']} in {db}")
+    r = rule(col, db, b, p, s, key)
+    if "note" in r:
+        note(r["note"])
+    return r["sql"]
 
 
 def quote(n, db):
@@ -163,8 +177,12 @@ def short(name):
     return name if len(name.encode()) <= 60 else name[:40] + "_" + hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
-def ordered(ts, db, own=()):
+def ordered(ts, db, own=(), schemas=False):
     """Tables in the order to create them, with the foreign keys the database can have. `own`: tables made by other SQL."""
+    place = lambda t: t["schema"] if in_schema(t, db, schemas) else None
+    apart = RULES[db].get("schemas", {}).get("foreign_key") != "in one schema"
+    ts = [{**t, "foreign-key": [f for f in t.get("foreign-key", []) if apart or "to" not in f or place(f["to"]) == place(t)],
+           "notes": [*t.get("notes", []), *(f"the foreign key to {f['table']} is left out: it is in another schema" for f in t.get("foreign-key", []) if not apart and "to" in f and place(f["to"]) != place(t))]} for t in ts]
     K = RULES[db]["keys"]
     if K["foreign_key"] == "none":
         return ts
@@ -172,7 +190,7 @@ def ordered(ts, db, own=()):
     for t in ts:
         full = {c["name"] for c in t["columns"] if c.get("required")} | set(t.get("primary-key", []))
         keys[t["name"]] = [t.get("primary-key", []), *(u for u in t.get("unique", []) if K["unique"] != "index where not null" or set(u) <= full)]
-    first, reach = K["foreign_key"] == "in_table, target first", {t["name"]: {t["name"]} for t in ts}
+    first, reach = K["foreign_key"] == "in_table, target first", {k: {t["name"]: {t["name"]} for t in ts} for k in ("on-delete", "on-update")}
     done, todo = [], list(ts)
     while todo:
         left = {t["name"] for t in todo}
@@ -190,33 +208,101 @@ def ordered(ts, db, own=()):
             if first and f["table"] in left - {me}:
                 notes.append(f"the foreign key to {f['table']} is left out: it closes a circle")
                 continue
-            act, cols = (f.get("on-delete") or "").replace(" ", "-"), [c for c in t["columns"] if c["name"] in f["columns"]]
+            cols = [c for c in t["columns"] if c["name"] in f["columns"]]
             needed = [c for c in cols if c.get("required") or c["name"] in t.get("primary-key", [])]
-            refused = {"identity": any(c.get("identity") for c in cols), "set-null: required": act == "set-null" and needed,
-                       "set-default: required without default": act == "set-default" and any(c.get("default") is None and not c.get("default-by") for c in needed)}
-            if act in K["on_delete"] and any(refused[x] for x in K.get("on_delete_not_on", [])):
-                notes.append(f"no on delete {f['on-delete']} from {f['table']}: the database does not allow it for these columns")
-                f, act = {**f, "on-delete": ""}, ""
-            if K.get("one_cascade_path") and act in K["on_delete"]:
-                above, below = [n for n, to in reach.items() if f["table"] in to], reach.get(me, {me})
-                if any(reach[n] & below for n in above):
-                    notes.append(f"no on delete {f['on-delete']} from {f['table']}: the database allows one path")
-                    f = {**f, "on-delete": ""}
-                else:
-                    for n in above:
-                        reach[n] = reach[n] | below
+            for k in ("on-delete", "on-update"):
+                act, can, on, paths = (f.get(k) or "").replace(" ", "-"), K[k.replace("-", "_")], k.replace("-", " "), reach[k]
+                refused = {"identity": any(c.get("identity") for c in cols), "set-null: required": act == "set-null" and needed,
+                           "set-default: required without default": act == "set-default" and any(c.get("default") is None and not c.get("default-by") for c in needed)}
+                if act in can and any(refused[x] for x in K.get("on_delete_not_on", [])):
+                    notes.append(f"no {on} {f[k]} from {f['table']}: the database does not allow it for these columns")
+                    f, act = {**f, k: ""}, ""
+                if K.get("one_cascade_path") and act in can:
+                    above, below = [n for n, to in paths.items() if f["table"] in to], paths.get(me, {me})
+                    if any(paths[n] & below for n in above):
+                        notes.append(f"no {on} {f[k]} from {f['table']}: the database allows one path")
+                        f = {**f, k: ""}
+                    else:
+                        for n in above:
+                            paths[n] = paths[n] | below
             fks.append(f)
         done.append({**t, "foreign-key": fks, "notes": notes})
     return done
 
 
-def create(t, db):
+def in_db(x):
+    """The name of a table or a column in the database."""
+    return x.get("sql-name") or x["name"]
+
+
+def full_name(t, db, schemas):
+    """The name of a table in SQL, with its schema when they are asked for."""
+    s = quote(in_db(t), db)
+    return f"{quote(t['schema'], db)}.{s}" if in_schema(t, db, schemas) else s
+
+
+def in_schema(t, db, schemas):
+    return bool(schemas and t.get("schema") and "schemas" in RULES[db])
+
+
+def check(c, t, db, sql, needed, notes):
+    """The condition of the CHECK of a column, or None. What cannot be checked is reported."""
+    d, name, n, limits = RULES[db], quote(in_db(c), db), c["name"], c.get("limits", {})
+    b, _, _, array = parse_type(c["type"])
+    left = lambda keys, why: notes.append(f"{n}: {', '.join(keys)} not checked: {why}") if keys else None
+    keys = (["enum"] if c.get("enum") else []) + [k for k in ("min", "max", "len-min", "len-max") if k in limits]
+    left(["pattern"] if "pattern" in limits else [], "every database has its own regular expressions")
+    not_on = d["keys"].get("check_not_on", [])
+    actions = {f"{k} {f[k].replace(' ', '-')}" for f in t.get("foreign-key", []) if n in f["columns"] for k in ("on-delete", "on-update") if f.get(k) and f[k].replace(" ", "-") in d["keys"][k.replace("-", "_")]}
+    if c.get("sql-type", {}).get(db):
+        return left(keys, "the type is from sql-type")
+    if array:
+        return left(keys, "the column is an array")
+    if c.get("identity") and "identity" in not_on:
+        return left(keys, "the database numbers the column")
+    if actions & set(not_on):
+        return left(keys, "a foreign key changes the column")
+    parts, bounds, lengths = [], [k for k in keys if k in ("min", "max")], [k for k in keys if k.startswith("len")]
+    if c.get("enum"):
+        parts.append(f"{name} in ({', '.join(value(v, c, db) if b in INT else text(v, db) for v in c['enum'])})")
+    if "separator" in c:
+        left(bounds + lengths, "they are for the parts of a value")
+        bounds = lengths = []
+    if bounds and "parse-as" in c:
+        left(bounds, f"the column is a text, not a {c['parse-as']}")
+    elif bounds and kept_as_text(c, db):
+        left(bounds, "the database keeps the values as text")
+    else:
+        for k in bounds:
+            try:
+                v = value(limits[k], c, db)
+            except DdlError:
+                left([k], f"the database has no {limits[k]}")
+                continue
+            parts.append(f"{name} {'>=' if k == 'min' else '<='} " + (f"cast({v} as {sql})" if b == "float" else v))
+    if lengths and b != "string":
+        left(lengths, "the column is no text in the database")
+    elif lengths and re.fullmatch(d["length"].get("not_on", "$."), sql):
+        left(lengths, "the database does not count the characters of a long text")
+    else:
+        parts += [f"{d['length']['sql'].format(name=name)} {'>=' if k == 'len-min' else '<='} {int(limits[k])}" for k in lengths]
+    if not parts:
+        return None
+    x = " and ".join(parts)
+    return f"{name} is null or ({x})" if d["keys"].get("check_null") and not needed else x
+
+
+def create(t, db, schemas=False):
     d, notes, Q = RULES[db], [], lambda n: quote(n, db)
-    K, C, table = d["keys"], d["comments"], Q(t["name"])
+    K, C, table = d["keys"], d["comments"], full_name(t, db, schemas)
+    schema = in_schema(t, db, schemas)
+    names_in_db = [in_db(c) for c in t["columns"]]
+    if twice := next((n for i, n in enumerate(names_in_db) if n in names_in_db[:i]), None):
+        raise DdlError(f"{t['name']}: two columns are called {twice} in the database")
     before, lines, after, last = [], [], [], []
     pk, unique, index, fks = t.get("primary-key", []), t.get("unique", []), t.get("index", []), t.get("foreign-key", [])
     notes += t.get("notes", [])
-    if t.get("schema"):
+    if t.get("schema") and not schema:
         notes.append(f"schema {t['schema']} is not used: the table goes where the connection points")
     keyed = {*pk, *(c for x in [*unique, *index, *(f["columns"] for f in fks)] for c in x)}
     by_name = {c["name"]: c for c in t["columns"]}
@@ -238,14 +324,15 @@ def create(t, db):
     unique = [u for i, u in enumerate(unique) if u != pk and u not in unique[:i]]
     if K.get("one_index_per_columns"):
         index = [x for i, x in enumerate(index) if x != pk and x not in unique and x not in index[:i]]
-    names = lambda cs: ", ".join(map(Q, cs))
+    names = lambda cs: ", ".join(Q(in_db(by_name[c])) for c in cs)
     pk_done, extra = False, []
+    schema_text = text(t["schema"] if schema else d.get("schemas", {}).get("default", ""), db)
     for c in t["columns"]:
-        n, name = c["name"], Q(c["name"])
+        n, name = c["name"], Q(in_db(c))
         ty = sqltype(c, db, notes, is_key(c))
         if c.get("identity"):
             ty = d["identity"].get("types", {}).get(ty, ty)
-        filled = {"table": table, "name": name, "type": ty, "table_text": text(t["name"], db), "name_text": text(n, db)}
+        filled = {"table": table, "name": name, "type": ty, "table_text": text(in_db(t), db), "name_text": text(in_db(c), db), "schema_text": schema_text}
         needed = c.get("required") or n in t.get("primary-key", [])
         if "not_null" in d and not needed and not ty.startswith(d["not_null"]["except"]):
             ty = d["not_null"]["nullable"].replace("{type}", ty)
@@ -255,8 +342,8 @@ def create(t, db):
             if "column" not in i or (i.get("only_primary_key") and pk != [n]):
                 notes.append(f"{n}: {i.get('note', 'no numbering of new records outside the primary key')}")
             else:
-                seq = short(f"seq_{t['name']}_{n}")
-                filled |= {"sequence": Q(seq), "sequence_text": text(Q(seq), db)}
+                seq = (Q(t["schema"]) + "." if schema else "") + Q(short(f"seq_{t['name']}_{n}"))
+                filled |= {"sequence": seq, "sequence_text": text(seq, db)}
                 start = f" start with {t['start'][n]}" if n in t.get("start", {}) else ""
                 before += [x.format(**filled) + (start if x.startswith("create sequence") else "") for x in i.get("before", [])]
                 line = i["column"].format(**filled)
@@ -282,13 +369,6 @@ def create(t, db):
             line += f" default {x}"
         if needed and "not_null" not in d and not (pk_done and pk == [n]):
             line += " not null"
-        if c.get("enum") and not c.get("sql-type", {}).get(db) and not parse_type(c["type"])[3]:
-            b = parse_type(c["type"])[0]
-            check = f"{name} in ({', '.join(value(v, c, db) if b in INT else text(v, db) for v in c['enum'])})"
-            if K["check"] == "in_table":
-                line += (f" constraint {Q(short('ck_' + t['name'] + '_' + n))}" if K.get("check_named") else "") + f" check ({check})"
-            else:
-                after.append(f"alter table {table} add constraint {Q(short('ck_' + t['name'] + '_' + n))} check {check}")
         if c.get("description"):
             if "in_column" in C:
                 line += C["in_column"].format(text=text(c["description"], db))
@@ -296,6 +376,11 @@ def create(t, db):
                 after.append(C["column"].format(**filled, text=text(c["description"], db)))
             else:
                 notes.append(C["note"])
+        if checked := check(c, t, db, sql[n], needed, notes):
+            if K["check"] == "in_table":
+                line += (f" constraint {Q(short('ck_' + t['name'] + '_' + n))}" if K.get("check_named") else "") + f" check ({checked})"
+            else:
+                after.append(f"alter table {table} add constraint {Q(short('ck_' + t['name'] + '_' + n))} check ({checked})")
         lines.append(line)
     lines += extra
     if pk and K["primary_key"] == "none":
@@ -308,7 +393,7 @@ def create(t, db):
         elif K["unique"] == "ok" or all(by_name[c].get("required") or c in pk for c in u):
             lines.append(f"unique ({names(u)})")
         else:   # nulls would count as equal
-            after.append(f"create unique index {Q(short('uq_' + t['name'] + '_' + str(n)))} on {table} ({names(u)}) where " + " and ".join(f"{Q(c)} is not null" for c in u))
+            after.append(f"create unique index {Q(short('uq_' + t['name'] + '_' + str(n)))} on {table} ({names(u)}) where " + " and ".join(f"{Q(in_db(by_name[c]))} is not null" for c in u))
     for n, x in enumerate(index):
         if K["index"] == "none":
             notes.append("no indexes")
@@ -318,12 +403,15 @@ def create(t, db):
         if K["foreign_key"] == "none":
             notes.append("no foreign keys")
             continue
-        q, act = f"foreign key ({names(f['columns'])}) references {Q(f['table'])} ({names(f['target'])})", f.get("on-delete") or ""
-        if act and act != "no action":
-            if act.replace(" ", "-") in K["on_delete"]:
-                q += " on delete " + act
-            else:
-                notes.append(f"no on delete {act}")
+        to = f.get("to") or {"name": f["table"]}
+        q = f"foreign key ({names(f['columns'])}) references {full_name(to, db, schemas)} ({', '.join(Q(to.get('columns', {}).get(c, c)) for c in f['target'])})"
+        for k in ("on-delete", "on-update"):
+            act = f.get(k) or ""
+            if act and act != "no action":
+                if act.replace(" ", "-") in K[k.replace("-", "_")]:
+                    q += f" {k.replace('-', ' ')} {act}"
+                else:
+                    notes.append(f"no {k.replace('-', ' ')} {act}")
         if K["foreign_key"].startswith("in_table"):
             lines.append(q)
         else:
@@ -334,7 +422,7 @@ def create(t, db):
         if "in_table" in C:
             end += C["in_table"].format(text=text(t["description"], db))
         elif "table" in C:
-            after.append(C["table"].format(table=table, table_text=text(t["name"], db), text=text(t["description"], db)))
+            after.append(C["table"].format(table=table, table_text=text(in_db(t), db), schema_text=schema_text, text=text(t["description"], db)))
         else:
             notes.append(C["note"])
     return before + [f"create table {table} (\n  " + ",\n  ".join(lines) + "\n)" + end], after + last, sorted(set(notes))
@@ -347,6 +435,10 @@ def tables(doc: Doc) -> list[dict]:
         if t.name is None:
             raise DdlError(f"table {t.position} has no name: write # table name=…")
         out.append(table(t))
+    to = {t["name"]: {"name": t["name"], "sql-name": t["sql-name"], "schema": t["schema"], "columns": {c["name"]: in_db(c) for c in t["columns"]}} for t in out}
+    for t in out:
+        for f in t["foreign-key"]:
+            f["to"] = to[f["table"]]
     return out
 
 
@@ -365,6 +457,7 @@ def table(t: Table) -> dict:
             c[k] = a.get(k) == "1"
         if "enum" in a:
             c["enum"] = a["enum"].split("|")
+        c["limits"] = t.limits.get(c["name"], {})
         c["sql-type"] = {}
         for x in a.get("sql-type", []):
             dialect, _, typ = x.partition(" ")
@@ -377,9 +470,9 @@ def table(t: Table) -> dict:
             cols.append({"name": name or f"column_{p}", "type": "string", "position": p, "sql-type": {}})
             notes.append(f"{cols[-1]['name']}: not described: taken for a text")
     cols.sort(key=lambda c: c["position"])
-    return {"name": t.name, "schema": t.keys.get("schema"), "description": t.keys.get("description"), "primary-key": t.primary_key or [], "columns": cols, "notes": notes,
+    return {"name": t.name, "sql-name": t.keys.get("sql-name"), "schema": t.keys.get("schema"), "description": t.keys.get("description"), "primary-key": t.primary_key or [], "columns": cols, "notes": notes,
             "unique": t.unique + [[c["name"]] for c in cols if c.get("unique")], "index": t.index,
-            "foreign-key": [{"columns": f["columns"], "table": f["table"], "target": f["target"], "on-delete": f.get("on_delete", "").replace("-", " ")} for f in t.foreign_keys]}
+            "foreign-key": [{"columns": f["columns"], "table": f["table"], "target": f["target"], "on-delete": f.get("on_delete", "").replace("-", " "), "on-update": f.get("on_update", "").replace("-", " ")} for f in t.foreign_keys]}
 
 
 def start(t: Table, position: int) -> int:
@@ -414,12 +507,13 @@ def statement(doc: Doc, s: dict) -> str:
         raise DdlError(f"line {s['line']}: the script {s['reference']} is not UTF-8") from None
 
 
-def script(doc: Doc, dialect: str) -> Script:
-    """Everything that makes the tables of a file in a database. It only writes SQL; it never runs any."""
+def script(doc: Doc, dialect: str, schemas: bool = False) -> Script:
+    """Everything that makes the tables of a file in a database. It only writes SQL; it never runs any.
+    `schemas`: put each table in its schema=, and make the schemas that are not there."""
     db = dialect.partition("-")[0]
     if db not in RULES:
         raise DdlError(f"no rules for {dialect}; there are rules for {', '.join(RULES)}")
-    out, own, extra = Script(dialect), {}, []
+    out, own, extra = Script(dialect, schemas=schemas), {}, []
     for s in doc.sql:
         if s["keyword"] == "sql-dql" or not matches(s["dialect"], dialect):
             continue
@@ -435,16 +529,26 @@ def script(doc: Doc, dialect: str) -> Script:
     todo = [t for t in doc.tables if t.position not in own]
     if any(t.name is None for t in todo):
         raise DdlError("a table without a name: write # table name=…")
-    foreign = []
+    foreign, there, made_in = [], set(), []
     read = {t.name: t for t in doc.tables}
-    for t in ordered(tables(doc) if all(names.values()) else [table(t) for t in todo], db, made):
+    for t in ordered(tables(doc) if all(names.values()) else [table(t) for t in todo], db, made, schemas):
         out.order.append(t["name"])
         if t["name"] in made:
             out.before += made.pop(t["name"])
             out.notes.append(f"{t['name']}: made by the SQL in the file")
             continue
+        if (place := (t["schema"] if in_schema(t, db, schemas) else None, in_db(t))) in there:
+            raise DdlError(f"two tables are called {place[1]} in the database" + ("" if schemas or not t["schema"] else "; they may be in different schemas: ask for schemas"))
+        there.add(place)
+        if place[0] and place[0] not in made_in:
+            made_in.append(place[0])
+            how = RULES[db]["schemas"]
+            if "create" in how:
+                out.before.append(how["create"].format(schema=quote(place[0], db), schema_text=text(place[0], db)))
+            if "note" in how:
+                out.notes.append(f"{place[0]}: {how['note']}")
         t["start"] = {c["name"]: start(read[t["name"]], c["position"]) for c in t["columns"] if c.get("identity") and read[t["name"]].read}
-        before, after, notes = create(t, db)
+        before, after, notes = create(t, db, schemas)
         out.before += before
         for q in after:
             (foreign if re.match(r"alter table .* add (constraint .* )?foreign key ", q) else out.after).append(q)
@@ -478,10 +582,11 @@ def statements(doc: Doc, s: Script) -> Iterator[str]:
             raise DdlError(f"{n}: the data in {t.reference} cannot be read")
         if not t.records:
             continue
+        full = full_name(described[n], db, s.schemas)
         at = [(c["position"], c) for c in columns if c["position"] < (t.width or 0)]
-        own = [q.format(table=quote(n, db)) for k in ("before_data", "after_data") for q in RULES[db]["identity"].get(k, []) if "identity_insert" in q] if any(c.get("identity") for _, c in at) else []
+        own = [q.format(table=full) for k in ("before_data", "after_data") for q in RULES[db]["identity"].get(k, []) if "identity_insert" in q] if any(c.get("identity") for _, c in at) else []
         yield from own[:1]
-        head = f"insert into {quote(n, db)} ({', '.join(quote(c['name'], db) for _, c in at)}) values\n"
+        head = f"insert into {full} ({', '.join(quote(in_db(c), db) for _, c in at)}) values\n"
         first = RULES[db]["keys"]["foreign_key"] == "in_table, target first"
         for records in _levels(t) if first else [t.records]:
             part, size = [], len(head.encode())
