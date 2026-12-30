@@ -19,7 +19,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .errors import _load
-from .parse import Doc, Table, type_of, unescape
+from .parse import Doc, Table, scalar_fits, type_of, unescape
+from .parse import elements as array_of
 
 RULES = _load("ddl.json")["dialects"]
 INT = ("byte", "short", "int", "long")
@@ -102,6 +103,17 @@ def elements(v):
     return out
 
 
+def wrong(v, col):
+    return DdlError(f"{col['name']}: {json.dumps(v, ensure_ascii=False)} is not a {col['type']}")
+
+
+def hexadecimal(v, col):
+    try:
+        return base64.b64decode(v, validate=True).hex()
+    except ValueError:
+        raise wrong(v, col) from None
+
+
 def value(v, col, db):
     if v is None:
         return "NULL"
@@ -110,11 +122,13 @@ def value(v, col, db):
     if arr:
         if lit["array"] == "json":
             return text(v, db)
+        if array_of(v) is None:
+            raise wrong(v, col)
         one = {**col, "type": col["type"][:-2]}
         a = [None if x == "null" else x if b == "json" or x[0] != '"' else json.loads(x) for x in elements(v)]
         if lit["array"] == "{}":
             if b == "binary":
-                a = [None if x is None else "\\x" + base64.b64decode(x).hex() for x in a]
+                a = [None if x is None else "\\x" + hexadecimal(x, col) for x in a]
             return text("{" + ",".join("NULL" if x is None else '"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"' for x in a) + "}", db)
         return "[" + ",".join(value(x, one, db) for x in a) + "]"
     if b in INT or b == "decimal":
@@ -134,11 +148,13 @@ def value(v, col, db):
         return lit["datetime"].replace("{}", v.replace("T", lit["separator"]))
     if b == "datetimetz":
         m = re.fullmatch(r"(.{10})T(\d\d:\d\d)(:\d\d)?(\.\d+)?(Z|[+-]\d\d:\d\d)", v)
+        if m is None or not scalar_fits("datetimetz", {}, {}, v):
+            raise wrong(v, col)
         u = dt.datetime.fromisoformat(f"{m[1]}T{m[2]}{m[3] or ':00'}" + ("+00:00" if m[5] == "Z" else m[5])).astimezone(dt.timezone.utc)   # the fraction has no part in it
         u = u.strftime("%Y-%m-%d" + lit["separator"] + "%H:%M:%S").rjust(19, "0") + (m[4] or "")
         return lit["datetimetz"].replace("{}", u + {"utc, left out": "", "+00:00": "+00:00"}.get(lit["offset"], " +00:00"))
     if b == "binary":
-        return lit["binary"].replace("{}", base64.b64decode(v).hex())
+        return lit["binary"].replace("{}", hexadecimal(v, col))
     return text(v, db)
 
 

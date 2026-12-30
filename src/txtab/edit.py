@@ -224,7 +224,7 @@ class Editor:
         if self._state() == self.before and self._heads() == self.heads:
             return self.data   # also when its lines end in different ways
         out = self._text(set())
-        if out.replace(b"\r\n", b"\n") == self.data.replace(b"\r\n", b"\n"):
+        if re.sub(rb"\r(?=\n|\Z)", b"", out) == re.sub(rb"\r(?=\n|\Z)", b"", self.data):
             return self.data   # two equal records changed places
         doc = parse(out, self.base_dir)
         drop = {(d.line, d.code) for d in doc.diagnostics if d.code in CLAIMS} if self._state() != self.before else set()

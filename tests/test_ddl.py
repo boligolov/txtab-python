@@ -138,3 +138,9 @@ def test_data_that_is_not_there():
     d = doc("# texttables=1\n# table name=t reference=absent.csv\n# column name=a type=int\n")
     with pytest.raises(DdlError, match="absent.csv cannot be read"):
         list(statements(d, script(d, "sqlite")))
+
+
+@pytest.mark.parametrize("column", ["type=datetimetz default=2026-01-2T03:04:05+03:00", "type=datetimetz default=2026-02-30T03:04:05Z", 'type=int[] default="[1,2]="', "type=binary default=AP8"])
+def test_a_default_that_is_not_of_the_type(column):
+    with pytest.raises(DdlError, match="c: .* is not a "):
+        script(doc(f"# texttables=1\n# table name=t\n# column name=c {column}\nc\n"), "postgres")
