@@ -1,0 +1,45 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.14"]
+        include:
+          - {os: windows-latest, python: "3.14"}
+          - {os: macos-latest, python: "3.14"}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: txtab-python
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: txtab-python
+      - uses: actions/checkout@v7
+        with:
+          repository: boligolov/txtab
+          path: texttables
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The vocabularies are those of the specification
+        run: for f in core extensions ddl; do diff src/txtab/data/$f.json ../texttables/spec/$f.json; done
+      - run: pip install ".[test]"
+      - run: python -m pytest -q
