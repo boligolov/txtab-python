@@ -541,7 +541,7 @@ def _parse(doc, data, raw1, base_dir):
         lines.pop()  # a line break after the last line
     lines = [l[:-1] if l.endswith("\r") else l for l in lines]
 
-    file_columns, file_cols, file_fks, file_sets, file_labels, file_meta = [], {}, [], [], [], {}
+    file_cols, file_fks, file_sets, file_labels, file_meta = {}, [], [], [], {}
     names = set()
     cur = None  # Table, or None while in the file block
     in_data = False
@@ -592,7 +592,6 @@ def _parse(doc, data, raw1, base_dir):
         if kw == "column":
             attrs = kv("column", payload, line)
             if table is None:
-                file_columns.append((line, attrs))
                 add_column(1, attrs, line, file_cols)  # validate now; they bind if the table is implicit
             else:
                 add_column(table.header, attrs, line, table.columns)
@@ -687,7 +686,7 @@ def _parse(doc, data, raw1, base_dir):
 
     def bind(t):
         """Positions of declared columns, once the header row (or the data) is known."""
-        t.by_pos, t.bound, t.readers = {}, True, []
+        t.by_pos, t.bound = {}, True
         if t.header == 1:
             cells = t.header_cells or []
             for a in t.columns.values():
@@ -702,8 +701,9 @@ def _parse(doc, data, raw1, base_dir):
         else:
             for ident, a in t.columns.items():
                 if "name" in a:
-                    t.bindings[a["name"]] = ident
+                    t.bindings[a["name"]] = ident if t.width is None or ident < t.width else None
                 t.by_pos.setdefault(ident, a)
+        t.readers = [value_reader(t, i) for i in range(t.width or 0)]
 
     def value_reader(t, pos):
         """The function that turns a field of this column into its value."""
@@ -730,8 +730,6 @@ def _parse(doc, data, raw1, base_dir):
             bind(t)
         if len(fields) != t.width:
             raise Fail("record-arity-mismatch", line, f"{len(fields)} instead of {t.width}" + (f", in {t.reference}" if t.reference else ""))
-        if not t.readers:
-            t.readers = [value_reader(t, i) for i in range(t.width)]
         t.records.append([f(v) for f, v in zip(t.readers, fields)])
 
     def close_page(t):
@@ -840,7 +838,7 @@ def _parse(doc, data, raw1, base_dir):
             if tok == "table":
                 if in_data and cur.implicit:
                     raise Fail("data-in-file-block", lineno)
-                if cur is None and (file_columns or file_fks or file_sets or file_labels):
+                if cur is None and (file_cols or file_fks or file_sets or file_labels):
                     raise Fail("column-in-file-block", lineno)
                 finish(cur)
                 cur = new_table(payload, lineno)
@@ -869,8 +867,7 @@ def _parse(doc, data, raw1, base_dir):
             cur = Table(implicit=True)
             cur.position = 0
             cur.meta = dict(file_meta)
-            for ln, attrs in file_columns:
-                cur.columns[attrs["name"]] = attrs
+            cur.columns = file_cols
             cur.fk_lines, cur.sets, cur.label_lines = file_fks, file_sets, file_labels
             cur.ext_lines, doc.ext_lines = doc.ext_lines, []
             doc.tables.append(cur)

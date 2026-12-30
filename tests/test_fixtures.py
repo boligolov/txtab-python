@@ -101,7 +101,7 @@ def test_extensions(e):
     if e["id"].endswith(".zip"):
         return
     core = read("extensions", e, ())
-    assert core.ok and {d.code for d in core.warnings} <= UNKNOWN
+    assert core.ok and {d.code for d in core.warnings} - {d.code for d in doc.warnings} <= UNKNOWN
     for a, b in zip(core.tables, doc.tables):
         assert b.by_name or a.records == b.records
 

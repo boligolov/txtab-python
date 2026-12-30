@@ -15,8 +15,8 @@ from dataclasses import dataclass, field
 from typing import IO, Any, Optional
 
 from .archive import make_comment
-from .errors import CORE
-from .parse import fits, type_of, value_fits
+from .errors import CORE, EXTENSIONS
+from .parse import CUSTOM, NATIVE, fits, type_of, value_fits
 
 
 class WriteError(ValueError):
@@ -49,6 +49,10 @@ def csv_field(v: str, alone: bool = False, delim: str = ";", quote: Optional[str
         if delim in v or (alone and not v) or v.lstrip(" \t").startswith("#"):
             raise WriteError(f"{v[:40]!r} needs quotes, and the table has quote=none")
         return v
+    return quoted(v, quote)
+
+
+def quoted(v: str, quote: str = '"') -> str:
     return quote + v.replace(quote, quote * 2) + quote
 
 
@@ -56,7 +60,7 @@ def csv_field(v: str, alone: bool = False, delim: str = ";", quote: Optional[str
 class NewTable:
     name: str
     columns: list[dict[str, Any]]
-    """Attributes of the column lines. The default is written as it is meant: escaping is done here."""
+    """Attributes of the column lines; keys that are no attributes are the caller's own. The default is written as it is meant: escaping is done here."""
     rows: Callable[[], Iterable[Sequence[Optional[str]]]]
     """Gives the records from the start each time; None is null. Every call has to give the same ones."""
     attrs: dict[str, Any] = field(default_factory=dict)
@@ -103,13 +107,14 @@ def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
         for i, c in enumerate(t.columns):
             typ, null = type_of(c), ""
             text = typ is None or (not typ[2] and bool(CORE["types"][typ[0]].get("empty")))
+            c.pop("null", None)   # a marker without nulls would only be in the way
             if text and nulls[i]:
                 if empty[i]:
                     null = "\\N"
                     while null in markers[i]:
                         null += "N"
                 c["null"] = null
-            esc = breaks[i] or any(x in (c.get("default") or "") for x in "\n\r")
+            esc = breaks[i] or c.get("escape") == "backslash" or any(x in (c.get("default") or "") for x in "\n\r")
             if esc:
                 c["escape"] = "backslash"
                 if c.get("default") is not None:
@@ -119,6 +124,10 @@ def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
 
 
 ORDER = ["name", "title", "type", "unsigned", "required", "unique", "null", "escape", "enum", "default", "default-by", "identity", "sql-type", "unit", "description"]
+OTHERS = {*CORE["lines"]["column"]["keys"], *(k for x in EXTENSIONS.values() for k in x.get("column", {}))} - set(ORDER)
+"""Attributes that follow in the order they are given."""
+OWN = {"name", "rows", "header", "delim", "quote", "null", "reference", "encoding", "storage"}
+"""Keys that say how the data is written, which is up to the writer."""
 
 
 def write_tables(out: IO[str], tables: Iterable[NewTable], lines: Iterable[str] = ()) -> dict[str, int]:
@@ -128,14 +137,17 @@ def write_tables(out: IO[str], tables: Iterable[NewTable], lines: Iterable[str] 
     for s in lines:
         out.write(system(s))
     for t in tables:
+        if own := OWN & t.attrs.keys():
+            raise WriteError(f"{t.name}: {', '.join(sorted(own))}: up to the writer")
         counts[t.name], plan = look(t)
         out.write("# table " + kv({"name": t.name, "rows": counts[t.name], **t.attrs}) + "\n")
         for c in t.columns:
-            out.write("# column " + kv({k: c.get(k) for k in ORDER}) + "\n")
+            out.write("# column " + kv({k: c.get(k) for k in [*ORDER, *(k for k in c if k in OTHERS or k.startswith(CUSTOM))]}) + "\n")
         for s in t.lines:
             out.write(system(s))
         alone = len(t.columns) == 1
-        out.write(";".join(csv_field(c.get("title", c["name"]), alone) for c in t.columns) + "\n")
+        header = [c.get("title", c["name"]) for c in t.columns]
+        out.write((quoted(header[0]) if alone and any(x in header[0] for x in NATIVE["delim_suspects"]) else ";".join(csv_field(h, alone) for h in header)) + "\n")
         written = 0
         for r in t.rows():
             written += 1
