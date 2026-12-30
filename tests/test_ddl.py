@@ -144,3 +144,16 @@ def test_data_that_is_not_there():
 def test_a_default_that_is_not_of_the_type(column):
     with pytest.raises(DdlError, match="c: .* is not a "):
         script(doc(f"# texttables=1\n# table name=t\n# column name=c {column}\nc\n"), "postgres")
+
+
+def test_a_numbered_column_without_data():
+    d = doc("# texttables=1\n# table name=t\n# column name=id type=long identity=1\n# column name=a type=int\na\n1\n")
+    assert not [q for q in statements(d, script(d, "mssql")) if "identity_insert" in q]
+    d = doc("# texttables=1\n# table name=t\n# column name=id type=long identity=1\nid\n1\n")
+    assert [q for q in statements(d, script(d, "mssql")) if "identity_insert" in q] == ["set identity_insert [t] on", "set identity_insert [t] off"]
+
+
+def test_data_of_a_table_without_a_name():
+    d = doc("# texttables=1\n# table rows=1\n# sql-pre-data sqlite CREATE TABLE x (id int)\nid\n1\n")
+    with pytest.raises(DdlError, match="has no name"):
+        next(statements(d, script(d, "sqlite")))   # before anything is made

@@ -469,9 +469,9 @@ def statements(doc: Doc, s: Script) -> Iterator[str]:
     """All the SQL that makes the tables and fills them, in the order to run it: one statement at a time, without the semicolon.
     A script of the file comes as one, with several statements in it."""
     db = s.dialect.partition("-")[0]
+    described = {t["name"]: t for t in tables(doc)}   # refuses a table without a name before anything is made
     yield from SESSION.get(db, ())
     yield from s.before
-    described = {t["name"]: t for t in tables(doc)}
     for n in s.order:
         t, columns = doc.table(n), described[n]["columns"]
         if not t.read:
@@ -479,7 +479,7 @@ def statements(doc: Doc, s: Script) -> Iterator[str]:
         if not t.records:
             continue
         at = [(c["position"], c) for c in columns if c["position"] < (t.width or 0)]
-        own = [q.format(table=quote(n, db)) for k in ("before_data", "after_data") for q in RULES[db]["identity"].get(k, []) if "identity_insert" in q] if any(c.get("identity") for c in columns) else []
+        own = [q.format(table=quote(n, db)) for k in ("before_data", "after_data") for q in RULES[db]["identity"].get(k, []) if "identity_insert" in q] if any(c.get("identity") for _, c in at) else []
         yield from own[:1]
         head = f"insert into {quote(n, db)} ({', '.join(quote(c['name'], db) for _, c in at)}) values\n"
         first = RULES[db]["keys"]["foreign_key"] == "in_table, target first"
