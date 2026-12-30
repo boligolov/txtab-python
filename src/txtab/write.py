@@ -16,7 +16,7 @@ from typing import IO, Any, Optional, Union
 
 from .archive import make_comment
 from .errors import CORE, EXTENSIONS
-from .parse import CUSTOM, NATIVE, fits, type_of, value_fits
+from .parse import CUSTOM, NATIVE, SQL_TYPE, fits, key_def, type_of, value_fits
 
 
 class WriteError(ValueError):
@@ -128,7 +128,7 @@ def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
         return count, plan
 
 
-ORDER = ["name", "title", "sql-name", "type", "unsigned", "required", "unique", "null", "escape", "enum", "default", "default-by", "identity", "sql-type", "unit", "description"]
+ORDER = ["name", "title", "sql-name", "type", "unsigned", "required", "unique", "null", "escape", "enum", "default", "default-by", "identity", SQL_TYPE, "unit", "description"]
 OTHERS = {*CORE["lines"]["column"]["keys"], *(k for x in EXTENSIONS.values() for k in x.get("column", {}))} - set(ORDER)
 """Attributes that follow in the order they are given."""
 OWN = {"name", "rows", "header", "delim", "quote", "null", "reference", "encoding", "storage"}
@@ -147,7 +147,9 @@ def write_tables(out: IO[str], tables: Iterable[NewTable], lines: Iterable[str] 
         counts[t.name], plan = look(t)
         out.write("# table " + kv({"name": t.name, "rows": counts[t.name], **t.attrs}) + "\n")
         for c in t.columns:
-            out.write("# column " + kv({k: c.get(k) for k in [*ORDER, *(k for k in c if k in OTHERS or k.startswith(CUSTOM))]}) + "\n")
+            own = [k for k in c if k.startswith(SQL_TYPE) and key_def("column", k)]
+            keys = [x for k in ORDER for x in (own if k == SQL_TYPE else [k])]
+            out.write("# column " + kv({k: c.get(k) for k in [*keys, *(k for k in c if k in OTHERS or k.startswith(CUSTOM))]}) + "\n")
         for s in t.lines:
             out.write(system(s))
         alone = len(t.columns) == 1

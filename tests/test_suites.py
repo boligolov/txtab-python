@@ -28,6 +28,12 @@ def test_sql(e, dialect):
         assert reported == (dialect in e.get("reported", []))
 
 
+@pytest.mark.parametrize("e", [e for e in entries("sql") if "before" in e], ids=lambda e: e["id"])
+def test_versions(e):
+    doc = txtab.load(SPEC / "fixtures" / "sql" / e["id"])
+    assert {d: ddl.script(doc, d).before for d in e["before"]} == e["before"]
+
+
 @pytest.mark.parametrize("e", [e for e in entries("sql") if "extract" in e or "extract_error" in e], ids=lambda e: e["id"])
 def test_extract(e):
     doc = txtab.load(SPEC / "fixtures" / "sql" / e["id"])

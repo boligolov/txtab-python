@@ -19,7 +19,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .errors import _load
-from .parse import Doc, Table, scalar_fits, type_of, unescape
+from .parse import SQL_TYPE, Doc, Table, is_dialect, scalar_fits, type_of, unescape
 from .parse import elements as array_of
 
 RULES = _load("ddl.json")["dialects"]
@@ -70,8 +70,8 @@ def rule(col, db, b, p, s, key=False):
 
 
 def sqltype(col, db, notes, key=False):
-    if col.get("sql-type", {}).get(db):
-        return col["sql-type"][db]
+    if col.get("sql-type"):
+        return col["sql-type"]
     b, p, s, arr = parse_type(col["type"])
     types = RULES[db]["types"]
     note = lambda n: notes.append(f"{col['name']}: {n}")
@@ -260,9 +260,9 @@ def check(c, t, db, sql, needed, notes):
     actions = {f"{k} {f[k].replace(' ', '-')}" for f in t.get("foreign-key", []) if n in f["columns"] for k in ("on-delete", "on-update") if f.get(k) and f[k].replace(" ", "-") in d["keys"][k.replace("-", "_")]}
     if array:
         return left(keys, "the column is an array")
-    own = c.get("sql-type", {}).get(db)
+    own = c.get("sql-type")
     if own and not re.fullmatch(d["own_types"].get(KINDS.get(b), "(?!)"), own.lower()):
-        return left(keys, "the type is from sql-type")
+        return left(keys, "the type is written for this database")
     if c.get("identity") and "identity" in not_on:
         return left(keys, "the database numbers the column")
     if actions & set(not_on):
@@ -433,13 +433,13 @@ def create(t, db, schemas=False):
     return before + [f"create table {table} (\n  " + ",\n  ".join(lines) + "\n)" + end], after + last, sorted(set(notes))
 
 
-def tables(doc: Doc) -> list[dict]:
+def tables(doc: Doc, dialect: str) -> list[dict]:
     """The tables of a file as dicts for create(): columns in the order of the data."""
     out = []
     for t in doc.tables:
         if t.name is None:
             raise DdlError(f"table {t.position} has no name: write # table name=…")
-        out.append(table(t))
+        out.append(table(t, dialect))
     to = {t["name"]: {"name": t["name"], "sql-name": t["sql-name"], "schema": t["schema"], "columns": {c["name"]: in_db(c) for c in t["columns"]}} for t in out}
     for t in out:
         for f in t["foreign-key"]:
@@ -447,11 +447,11 @@ def tables(doc: Doc) -> list[dict]:
     return out
 
 
-def table(t: Table) -> dict:
+def table(t: Table, dialect: str) -> dict:
     at = {id(a): p for p, a in t.by_pos.items()}
     cols, notes = [], []
     for a in t.columns.values():
-        c = {k: v for k, v in a.items() if k not in ("required", "unsigned", "identity", "unique", "enum", "sql-type")}
+        c = {k: v for k, v in a.items() if k not in ("required", "unsigned", "identity", "unique", "enum")}
         c["name"], c["position"] = a.get("name") or f"column_{a['index']}", at.get(id(a), 1 << 30)
         if "type" not in a or type_of(a) is None:
             c["type"] = "string"
@@ -463,16 +463,13 @@ def table(t: Table) -> dict:
         if "enum" in a:
             c["enum"] = a["enum"].split("|")
         c["limits"] = t.limits.get(c["name"], {})
-        c["sql-type"] = {}
-        for x in a.get("sql-type", []):
-            dialect, _, typ = x.partition(" ")
-            c["sql-type"][dialect.split("-")[0]] = typ.strip()
+        c["sql-type"] = own_type(a, dialect)
         cols.append(c)
     known = {c["position"] for c in cols}
     for p in range(t.width or 0):
         if p not in known:
             name = (t.header_cells or [])[p] if t.header_cells else ""
-            cols.append({"name": name or f"column_{p}", "type": "string", "position": p, "sql-type": {}})
+            cols.append({"name": name or f"column_{p}", "type": "string", "position": p})
             notes.append(f"{cols[-1]['name']}: not described: taken for a text")
     cols.sort(key=lambda c: c["position"])
     return {"name": t.name, "sql-name": t.keys.get("sql-name"), "schema": t.keys.get("schema"), "description": t.keys.get("description"), "primary-key": t.primary_key or [], "columns": cols, "notes": notes,
@@ -486,15 +483,33 @@ def start(t: Table, position: int) -> int:
 
 
 def matches(written: str, target: str) -> bool:
-    """Is a sql- line of this dialect for this target? Versions count when both have one."""
-    a, _, v = written.partition("-")
-    b, _, w = target.partition("-")
-    return a == b and (not v or not w or v == w)
+    """Is SQL written for this dialect meant for this target? postgres-17 is for postgres, postgres-17 and postgres-17-1."""
+    return all(a == b for a, b in zip(written.split("-"), target.split("-")))
+
+
+def own_type(attrs: dict, target: str) -> str | None:
+    """The type a column has of its own in this database: the closest version counts, then the shortest, then the last."""
+    best, found = (0, 0), None
+    for k, v in attrs.items():
+        dialect = k.removeprefix(SQL_TYPE)
+        if dialect == k or not is_dialect(dialect) or not matches(dialect, target):
+            continue
+        n = len(dialect.split("-"))
+        rank = min(n, len(target.split("-"))), -n
+        if found is None or rank >= best:
+            best, found = rank, v.strip(" ")
+    return found
+
+
+def check_target(dialect: str) -> None:
+    if not is_dialect(dialect):
+        raise DdlError(f"{dialect} is no SQL dialect: write it like postgres or mysql-8-4")
 
 
 def sql_for(doc: Doc, dialect: str, keyword: str | None = None) -> list[str]:
     """The SQL written in the file for a database, in the order to run it: sql-pre-data, sql-post-data, then the queries
     of sql-dql, which are no part of loading. `keyword`: only these lines. It is never run here."""
+    check_target(dialect)
     kinds = [keyword] if keyword else ["sql-pre-data", "sql-post-data", "sql-dql"]
     return [statement(doc, s) for k in kinds for s in doc.sql if s["keyword"] == k and matches(s["dialect"], dialect)]
 
@@ -515,6 +530,7 @@ def statement(doc: Doc, s: dict) -> str:
 def script(doc: Doc, dialect: str, schemas: bool = False) -> Script:
     """Everything that makes the tables of a file in a database. It only writes SQL; it never runs any.
     `schemas`: put each table in its schema=, and make the schemas that are not there."""
+    check_target(dialect)
     db = dialect.partition("-")[0]
     if db not in RULES:
         raise DdlError(f"no rules for {dialect}; there are rules for {', '.join(RULES)}")
@@ -536,7 +552,7 @@ def script(doc: Doc, dialect: str, schemas: bool = False) -> Script:
         raise DdlError("a table without a name: write # table name=…")
     foreign, there, made_in = [], set(), []
     read = {t.name: t for t in doc.tables}
-    for t in ordered(tables(doc) if all(names.values()) else [table(t) for t in todo], db, made, schemas):
+    for t in ordered(tables(doc, dialect) if all(names.values()) else [table(t, dialect) for t in todo], db, made, schemas):
         out.order.append(t["name"])
         if t["name"] in made:
             out.before += made.pop(t["name"])
@@ -578,7 +594,7 @@ def statements(doc: Doc, s: Script) -> Iterator[str]:
     """All the SQL that makes the tables and fills them, in the order to run it: one statement at a time, without the semicolon.
     A script of the file comes as one, with several statements in it."""
     db = s.dialect.partition("-")[0]
-    described = {t["name"]: t for t in tables(doc)}   # refuses a table without a name before anything is made
+    described = {t["name"]: t for t in tables(doc, s.dialect)}   # refuses a table without a name before anything is made
     yield from SESSION.get(db, ())
     yield from s.before
     for n in s.order:

@@ -68,7 +68,7 @@
     "type": {"base_names": "/types", "pattern": "[a-z][a-z0-9]*(\\((0|[1-9][0-9]*)(,(0|[1-9][0-9]*))?\\))?(\\[\\])?", "meaning": "a key of types with optional params and []: types_note"},
     "default-by": {"one_of": ["now", "today", "uuid"], "meaning": "now: the moment of insertion; today: its date; uuid: a random UUID"},
     "on-delete": {"one_of": ["no-action", "restrict", "cascade", "set-null", "set-default"]},
-    "sql-type": {"pattern": "[a-z][a-z0-9]*(-[0-9][0-9A-Za-z.]*)? +[^ ].*", "meaning": "a SQL dialect (sql.dialects), a space, a type in that dialect"},
+    "sql-type": {"pattern": ".*[^ ].*", "meaning": "a type in a database, as written in its SQL"},
     "sql-name": {"pattern": ".+", "meaning": "a name in a database, any text but an empty one"},
     "enum": {"meaning": "values separated by |"},
     "path": {"pattern": ".+", "unsafe_patterns": ["/.*", ".*\\\\.*", "[A-Za-z][A-Za-z0-9+.-]*:.*"], "meaning": "relative path with / between segments; never above the .txtab file's directory through .."},
@@ -127,6 +127,9 @@
       "payload": "tokens",
       "example": "# column name=amount type=decimal unit=USD description=\"Order total, VAT included\"",
       "unknown_key": "column-unknown-attribute",
+      "dialect_keys": {
+        "sql-type-": {"kind": "sql-type", "meaning": "The type in one database, for that dialect instead of type; the key ends with the dialect (sql.dialect_pattern). One that ends with anything else is an unknown key"}
+      },
       "keys": {
         "name": {"kind": "identifier", "invalid": "column-name-invalid", "required_with_header": {"1": "column-missing-name"}, "meaning": "Identifier"},
         "title": {"kind": "text", "meaning": "The header cell's text, when it is not a valid name"},
@@ -139,7 +142,6 @@
         "default": {"kind": "text", "excludes": ["default-by", "identity"], "meaning": "What a database puts in when no value is given, written like a value of the column but never null; a reader never puts it in"},
         "default-by": {"kind": "default-by", "invalid": "default-by-unknown", "excludes": ["default", "identity"], "meaning": "The same, computed at insertion"},
         "identity": {"kind": "flag", "default": "0", "excludes": ["default", "default-by"], "meaning": "1: the database numbers new records"},
-        "sql-type": {"kind": "sql-type", "list": true, "invalid": "sql-malformed", "meaning": "The type in one database, for that dialect instead of type"},
         "sql-name": {"kind": "sql-name", "meaning": "The column's name in a database instead of name; everything in the file uses name"},
         "unit": {"kind": "text", "meaning": "Unit of measurement, ISO 4217 currency code, a/b for per unit, or @column for a unit per row"},
         "index": {"kind": "uint", "required_with_header": {"0": "column-missing-index"}, "meaning": "Zero-based position; ignored with header=1"},
@@ -258,7 +260,7 @@
   },
 
   "sql": {
-    "dialect_pattern": "[a-z][a-z0-9]*(-[0-9][0-9A-Za-z.]*)?",
+    "dialect_pattern": "[a-z][a-z0-9]*(-[0-9][0-9a-z]*)*",
     "dialects": {"ansi": "Standard SQL", "postgres": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "sqlite": "SQLite", "duckdb": "DuckDB", "mssql": "Microsoft SQL Server", "oracle": "Oracle Database", "db2": "IBM Db2", "clickhouse": "ClickHouse", "snowflake": "Snowflake", "bigquery": "Google BigQuery", "databricks": "Databricks SQL"},
     "script_key": "reference"
   },

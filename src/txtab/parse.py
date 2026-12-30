@@ -24,6 +24,8 @@ ESCAPES = {k[1]: v for k, v in NAMES_OF["escape"]["backslash"].items()}
 RECOGNIZED_BY = VOCAB["file"]["recognized_by"].encode()
 UTF8_LABELS = set(KINDS["encoding"]["utf8_labels"])
 CUSTOM = VOCAB["file"]["custom_prefix"]
+SQL_TYPE = "sql-type-"
+"""A key that starts so ends with a dialect."""
 
 
 # WHATWG labels -> Python codecs, where the names differ or Python's codec of the same name is another one
@@ -41,8 +43,23 @@ def codec_of(label: str) -> Optional[str]:
     return "utf-8" if label in UTF8_LABELS else CODECS.get(label)
 
 
+def key_def(kind, key):
+    """What core.json says about a key of a line; None: it is not known."""
+    if key in LINES[kind].get("keys", {}):
+        return LINES[kind]["keys"][key]
+    for start, d in LINES[kind].get("dialect_keys", {}).items():
+        if key.startswith(start) and is_dialect(key[len(start):]):
+            return d
+    return None
+
+
+def is_dialect(s):
+    """Is it written like a SQL dialect? It may be one that is not known."""
+    return bool(re.fullmatch(VOCAB["sql"]["dialect_pattern"], s))
+
+
 def is_list(kind, key):
-    return LINES[kind]["keys"].get(key, {}).get("list", False)
+    return (key_def(kind, key) or {}).get("list", False)
 
 
 def fits(kind, v):
@@ -506,12 +523,11 @@ def _parse(doc, data, raw1, base_dir):
                 out[k] = v
             elif k in spec.get("misplaced_keys", ()):
                 warn("key-misplaced", line, k)
-            elif k not in spec["keys"]:
+            elif not (d := key_def(kind, k)):
                 if k not in doc.known.get(kind, ()):
                     warn(spec["unknown_key"], line, k)
                 out[k] = v
             else:
-                d = spec["keys"][k]
                 if not all(fits(d["kind"], x) for x in (v if d.get("list") else [v])):
                     code = d.get("invalid", "value-invalid")
                     if CODES[code]["severity"] == "FAIL":
@@ -571,9 +587,9 @@ def _parse(doc, data, raw1, base_dir):
         for k in written:
             if set(LINES["column"]["keys"].get(k, {}).get("excludes", ())) & set(written):
                 raise Fail("value-invalid", line, f"{k} with another default")
-        for x in attrs.get("sql-type", []):
-            if x.split(" ")[0].partition("-")[0] not in VOCAB["sql"]["dialects"]:
-                warn("sql-dialect-unknown", line, x)
+        for k in attrs:
+            if k.startswith(SQL_TYPE) and key_def("column", k) and k[len(SQL_TYPE):].partition("-")[0] not in VOCAB["sql"]["dialects"]:
+                warn("sql-dialect-unknown", line, k)
         ident = attrs["name"] if table_header == 1 else int(attrs["index"])
         same = [i for i, a in target.items() if i == ident or ("name" in attrs and a.get("name") == attrs["name"])]
         if same:
@@ -634,7 +650,7 @@ def _parse(doc, data, raw1, base_dir):
         dialect, _, st = payload.strip(" ").partition(" ")
         st, script = st.strip(" "), VOCAB["sql"]["script_key"]
         entry = {"table": table.position if table else None, "keyword": kw, "dialect": dialect, "line": line}
-        if not re.fullmatch(VOCAB["sql"]["dialect_pattern"], dialect) or not st:
+        if not is_dialect(dialect) or not st:
             return warn("sql-malformed", line)
         if st.startswith(script + "="):
             try:

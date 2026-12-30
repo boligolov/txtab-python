@@ -3,6 +3,7 @@ import sqlite3
 import pytest
 
 import txtab
+from txtab import ddl
 from txtab.ddl import RULES, DdlError, script, statements
 
 SHOP = """# texttables=1
@@ -114,6 +115,16 @@ def test_duckdb_gets_the_record_referred_to_first():
     out = [q.partition("values\n")[2] for q in statements(d, script(d, "duckdb")) if q.startswith("insert")]
     assert out == ["(3, NULL)", "(1, 3),\n(4, 3)", "(2, 1)"]
     assert len([q for q in statements(d, script(d, "sqlite")) if q.startswith("insert")]) == 1
+
+
+def test_dialects_with_versions():
+    assert ddl.matches("postgres-17", "postgres-17-1") and ddl.matches("postgres-17-1", "postgres-17") and ddl.matches("postgres-17", "postgres")
+    assert not ddl.matches("postgres-1", "postgres-17") and not ddl.matches("postgres-17-2", "postgres-17-1") and not ddl.matches("mysql", "postgres")
+    for dialect in ("mysql-8.4", "postgres-", "Postgres"):
+        with pytest.raises(ddl.DdlError):
+            script(doc(SHOP), dialect)
+        with pytest.raises(ddl.DdlError):
+            txtab.sql_for(doc(SHOP), dialect)
 
 
 def test_sql_written_in_the_file():
