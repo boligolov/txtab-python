@@ -1,197 +1,194 @@
-""".txtab.zip: main file first, references resolved against entries, the ZIP comment (archive.md)."""
+"""The archive extension: .txtab.zip, its comment, and tables stored by column."""
 
 from __future__ import annotations
 
 import io
 import os
+import pathlib
 import posixpath
 import re
 import zipfile
-from dataclasses import dataclass, field
-from typing import Optional
+import zlib
+from typing import Callable, Optional
 
-from .errors import Diagnostic, diag
-from .external import Gap, OpenResult, Source, open_table
-from .model import Doc
-from .parse import parse
+from .errors import Fail
+from .extensions import fits_ext
 
-METHOD_NAMES = {0: "Store", 8: "Deflate", 9: "Deflate64", 12: "BZIP2", 14: "LZMA", 93: "Zstandard"}
-ALLOWED_METHODS = set(METHOD_NAMES)
-DECODED_METHODS = {0, 8, 12, 14} | ({93} if hasattr(zipfile, "ZIP_ZSTANDARD") else set())
+LIMIT = 1 << 32
+"""Bytes an archive may unpack to; more is taken for a trap."""
 
 
-@dataclass
-class CommentInfo:
-    present: bool = False
-    bytes: int = 0
-    valid: bool = False
-    """UTF-8 and a valid prefix of the main file."""
-    text: Optional[str] = None
-    truncated: bool = False
-    flag_line: Optional[int] = None
-    kept_tables: list[Optional[str]] = field(default_factory=list)
-    contains_comments: bool = False
-    equals_main_without_data: bool = False
-    keywords: list[str] = field(default_factory=list)
+class Archive:
+    """An opened .txtab.zip: `main`, the bytes of the main file, and `files`, the entries by name (None: cannot be opened)."""
+
+    def __init__(self, data: bytes, limit: int = LIMIT):
+        try:
+            self.zip = zipfile.ZipFile(io.BytesIO(data))
+            self.main_name = self.zip.infolist()[0].filename
+            if not fits_ext("archive", "main-file", self.main_name):
+                raise Fail("archive-unreadable", 0, f"the first entry is {self.main_name}")
+            self.left = limit
+            self.main = self._read(self.zip.infolist()[0])
+        except UNREADABLE as e:
+            raise Fail("archive-unreadable", 0, str(e)) from None
+        self.comment = self.zip.comment
+        self.files = Entries(self)
+
+    def _read(self, info: zipfile.ZipInfo) -> bytes:
+        with self.zip.open(info) as f:
+            data = f.read(self.left + 1)   # counts what is really unpacked
+        if len(data) > self.left:
+            raise zipfile.BadZipFile("more data than the limit")
+        self.left -= len(data)
+        return data
 
 
-@dataclass
-class ArchiveResult:
-    doc: Doc
-    entries: list[str] = field(default_factory=list)
-    main_name: Optional[str] = None
-    comment: CommentInfo = field(default_factory=CommentInfo)
-    source: Optional[Source] = None
-    gap: Optional[str] = None
-    opened: dict[int, OpenResult] = field(default_factory=dict)
-    """storage=columns tables opened during verification, by table index."""
+class Entries(dict):
+    """Entries by name, unpacked when they are asked for."""
+
+    def __init__(self, archive: Archive):
+        super().__init__()
+        self.archive = archive
+        self.info = {}
+        for i in archive.zip.infolist():
+            if not i.is_dir():
+                self.info.setdefault(i.filename, i)
+
+    def get(self, name, default=None):
+        if name not in self.info:
+            return default
+        if name not in self:
+            try:
+                self[name] = self.archive._read(self.info[name])
+            except UNREADABLE:
+                self[name] = None
+        return self[name]
+
+    def names(self) -> list[str]:
+        return list(self.info)
 
 
-def _fail_doc(code: str, message: str) -> Doc:
-    d = diag(code, message)
-    return Doc(recognized=True, ok=False, error=d, diagnostics=[d])
+UNREADABLE = (zipfile.BadZipFile, NotImplementedError, RuntimeError, IndexError, zlib.error, EOFError)
+FLAG = "# meta-comment-truncated"
+LEVELS = [["meta-"], ["column"], ["value", "foreign-key", "unique", "index"], ["agg-"], ["sql-pre-data", "sql-post-data"], ["sql-dql"], [""]]
 
 
-class ArchiveSource:
-    """Archive entries first (relative to the main file), then the file system next to the archive."""
-
-    def __init__(self, zf: zipfile.ZipFile, base: str, outside: Optional[Source]):
-        self.zf = zf
-        self.base = base
-        self.outside = outside
-        self.by_name = {i.filename: i for i in zf.infolist()}
-
-    def read(self, path: str) -> Optional[bytes]:
-        info = self.by_name.get(posixpath.normpath(self.base + path))
-        if info is not None and not info.is_dir():
-            if info.flag_bits & 1:
-                raise Gap(f"{info.filename} is encrypted")
-            if info.compress_type not in DECODED_METHODS:
-                raise Gap(f"{METHOD_NAMES.get(info.compress_type, info.compress_type)} is not implemented here")
-            return self.zf.read(info)
-        return self.outside.read(path) if self.outside else None
-
-    def list(self, directory: str) -> Optional[list[str]]:
-        prefix = posixpath.normpath(self.base + directory) + "/"
-        names = set()
-        for n in self.by_name:
-            if not n.startswith(prefix) or n == prefix:
-                continue
-            rest = n[len(prefix):]
-            slash = rest.find("/")
-            names.add(rest if slash < 0 else rest[:slash + 1])
-        if names:
-            return sorted(names)
-        return self.outside.list(directory) if self.outside else None
-
-
-def parse_archive(data: bytes, archive_name: str, outside: Optional[Source] = None) -> ArchiveResult:
-    """Parses a .txtab.zip. `archive_name` is its file name (for the main-file rule); `outside` reads next to it."""
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as e:
-        doc = _fail_doc("zip-main-not-first", str(e))
-        doc.recognized = False
-        return ArchiveResult(doc)
-    infos = zf.infolist()
-    entries = [i.filename for i in infos]
-    main = infos[0] if infos else None
-    if main is None or main.is_dir() or not main.filename.endswith(".txtab"):
-        return ArchiveResult(_fail_doc("zip-main-not-first", f"the first entry is "
-                                                             f"{main.filename if main else 'missing'}, not a .txtab"),
-                             entries)
-    base = re.sub(r"\.zip$", "", os.path.basename(archive_name), flags=re.I)
-    main_base = posixpath.basename(main.filename)
-    if main_base != base and main_base != "data.txtab":
-        return ArchiveResult(_fail_doc("zip-main-bad-name", f"main file {main.filename}; expected {base} or "
-                                                            f"data.txtab"), entries)
-    if main.flag_bits & 1:
-        return ArchiveResult(_fail_doc("zip-encrypted", f"{main.filename} is encrypted and no password was given"),
-                             entries)
-    if main.compress_type not in ALLOWED_METHODS:
-        return ArchiveResult(_fail_doc("zip-unsupported-compression", f"{main.filename} uses compression method "
-                                                                      f"{main.compress_type}"), entries)
-    if main.compress_type not in DECODED_METHODS:
-        return ArchiveResult(Doc(recognized=True), entries,
-                             gap=f"{METHOD_NAMES[main.compress_type]} decompression is not implemented here")
-
-    doc = parse(zf.read(main))
-    directory = main.filename[:main.filename.rfind("/") + 1]
-    source = ArchiveSource(zf, directory, outside)
-    res = ArchiveResult(doc, entries, main.filename, source=source)
-    if not doc.ok:
-        return res
-    for t in doc.tables:
-        if t.storage != "columns":
+def description(main: bytes) -> list[str]:
+    """Lines of the main file that belong in the ZIP comment."""
+    lines = [s.removesuffix("\r") for s in main.decode("utf-8-sig").split("\n")]
+    out, data = lines[:1], False
+    for s in lines[1:]:
+        if s.startswith("# table ") or s == "# table":
+            data = False
+        elif s == "" or s.strip(" ") == "#" or s == "# --" or s.startswith("# -- "):
             continue
-        r = open_table(t, source)
-        res.opened[t.index] = r
-        if r.gap:
-            res.gap = r.gap
-            continue
-        if r.error:
-            doc.ok = False
-            doc.error = r.error
-            doc.diagnostics.append(r.error)
-            return res
-    res.comment = _read_comment(zf.comment, doc, doc.diagnostics)
-    return res
+        elif not s.startswith("# ") or s.startswith("# page "):
+            data = True
+        if not data:
+            out.append(s)
+    return out
 
 
-def _read_comment(raw: bytes, doc: Doc, d: list[Diagnostic]) -> CommentInfo:
-    info = CommentInfo()
-    if not raw:
-        return info
-    info.present = True
-    info.bytes = len(raw)
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        d.append(diag("zip-comment-not-utf8", "the archive comment is not UTF-8"))
-        return info
-    info.text = text
-    lines = [x[:-1] if x.endswith("\r") else x for x in text.split("\n")]
-    if lines and lines[-1] == "":
-        lines.pop()
-    P = doc.prefix
+def is_table(s):
+    return s == "# table" or s.startswith("# table ")
 
-    def is_sys(x: str) -> bool:
-        return x == P or x.startswith(P + " ")
 
-    def kw(x: str) -> str:
-        return "--" if x == P else x[len(P) + 1:].split(" ", 1)[0]
+def level(s):
+    kw = s[2:].split(" ")[0]
+    return next(i for i, names in enumerate(LEVELS) if any(kw == n or n[-1:] in ("-", "") and kw.startswith(n) for n in names))
 
-    if not lines or not lines[0].startswith(P + " texttables=") or not all(is_sys(x) for x in lines):
-        d.append(diag("zip-comment-not-prefix", "the archive comment is not a Text Tables prefix of the main file"))
-        return info
-    info.keywords = sorted({kw(x) for x in lines[1:]})
-    info.contains_comments = any(kw(x) == "--" for x in lines[1:])
-    flag = next((k for k, x in enumerate(lines) if x == f"{P} meta-comment-truncated"), -1)
-    info.truncated = flag >= 0
-    info.flag_line = flag + 1 if flag >= 0 else None
-    info.kept_tables = []
-    for x in lines:
-        if kw(x) == "table":
-            m = re.search(r"(?:^| )name=(\S+)", x[len(P) + 7:])
-            info.kept_tables.append(m.group(1) if m else None)
-    main_all = [s.text for s in doc.system_lines]
-    main = [s.text for s in doc.system_lines if s.keyword != "--"]
-    info.equals_main_without_data = lines == main_all
-    body = [x for k, x in enumerate(lines) if not (k == flag and flag == 1)]
-    j = 0
-    sub = True
-    for x in body:
-        while j < len(main) and main[j] != x:
-            j += 1
-        if j == len(main):
-            sub = False
+
+def make_comment(main: bytes, limit: int = 65535) -> bytes:
+    """The ZIP comment a writer puts into the archive; empty when it does not fit at all."""
+    lines = description(main)
+    text = lambda some: "".join(s + "\n" for s in some).encode("utf-8")
+    if len(text(lines)) <= limit:
+        return text(lines)
+    best = b""
+    for n in range(len(LEVELS)):
+        got = text([lines[0], FLAG] + [s for s in lines[1:] if is_table(s) or level(s) < n])
+        if len(got) > limit:
             break
-        j += 1
-    tables_kept = all(s.text in body for s in doc.system_lines if s.keyword == "table")
-    complete = len(body) == len(main)
-    if not sub or body[0] != main[0] or not tables_kept or (not info.truncated and not complete) or (
-            flag >= 0 and flag != 1):
-        d.append(diag("zip-comment-disagree", "the archive comment disagrees with the main file"))
-        return info
-    info.valid = True
-    return info
+        best = got
+    return best
+
+
+def comment_fits(comment: bytes, main: bytes) -> bool:
+    try:
+        got = [s.removesuffix("\r") for s in comment.decode("utf-8").removesuffix("\n").split("\n")]
+    except UnicodeDecodeError:
+        return False
+    want = description(main)
+    if got[1:2] != [FLAG]:
+        return got == want
+    del got[1]
+    rest = iter(want)
+    return got[0] == want[0] and all(s in rest for s in got) and list(filter(is_table, got)) == list(filter(is_table, want))
+
+
+def storage(base_dir: Optional[str], files: Optional[Entries]) -> tuple[Callable, Callable]:
+    """The functions reader.py calls for reference=: open a file, and read a table of column files."""
+    norm = lambda ref: posixpath.normpath(ref)
+
+    def open_file(ref):
+        if files is not None:
+            return None if ref.endswith("/") else files.get(norm(ref))
+        path = None if base_dir is None else os.path.normpath(os.path.join(base_dir, *ref.split("/")))
+        return open(path, "rb").read() if path and os.path.isfile(path) else None
+
+    def listing(ref):
+        """{path below the directory: bytes, None when it cannot be opened}"""
+        d = norm(ref) + "/"
+        if files is not None:
+            d = "" if d == "./" else d
+            return {n[len(d):]: files.get(n) for n in files.names() if n.startswith(d)}
+        root = pathlib.Path(base_dir or "/nowhere", *ref.split("/"))
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    def columns(t, warn, decode):
+        if stored(t.keys)[0] != "columns":
+            return None
+        size, found = stored(t.keys)[1], {}
+        for n, b in listing(t.reference).items():
+            parts = n.split("/")
+            if size is None and len(parts) == 1 and fits_ext("archive", "column-file", n):
+                found.setdefault(n, []).append((0, b))
+            elif size and len(parts) == 2 and fits_ext("archive", "column-file", parts[0] + ".col") and fits_ext("archive", "section-file", parts[1]):
+                found.setdefault(parts[0] + ".col", []).append((int(parts[1][:-4]), b))
+        t.by_name, t.read = True, False
+        if not found or any(b is None for v in found.values() for _, b in v):
+            warn("reference-not-found", t.line, t.reference)
+            return []
+        names, cols = {}, []
+        for n in sorted(found, key=lambda n: int(re.match("[0-9]+", n)[0])):
+            i, _, name = n[:-4].partition("-")
+            names.setdefault(int(i), name)
+            values = []
+            for k, (start, b) in enumerate(sorted(found[n], key=lambda x: x[0])):
+                body = decode(t, b)
+                if body is None:
+                    warn("encoding-unsupported", t.line, t.encoding or "")
+                    return []
+                part = [s.removesuffix("\r") for s in body.split("\n")]
+                if part[-1] == "":
+                    part.pop()
+                if size and (start != k * size or len(values) != start or len(part) > size):
+                    names[-1] = ""  # not cut as section-size= says
+                values += part
+            cols.append(values)
+        if sorted(names) != list(range(len(cols))) or len({len(c) for c in cols}) != 1:
+            warn("storage-mismatch", t.line, t.reference)
+            return []
+        t.read = True
+        return ([list(names.values())] if t.header else []) + [list(r) for r in zip(*cols)]
+    return open_file, columns
+
+
+def stored(keys):
+    """storage and section-size that count, and how many of the two are wrong."""
+    s, n, bad = keys.get("storage", "rows"), keys.get("section-size"), 0
+    if not fits_ext("archive", "storage", s) or s == "columns" and not keys.get("reference", "").endswith("/"):
+        s, bad = "rows", 1
+    if n is not None and (s != "columns" or not fits_ext("archive", "section-size", n)):
+        n, bad = None, bad + 1
+    return s, n and int(n), bad

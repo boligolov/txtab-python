@@ -1,83 +1,120 @@
 # txtab-python
 
-Python library and command line for **Text Tables** (`.txtab`): plain text tables that describe themselves. CSV rows, plus system lines for types, units, totals, sources and relations.
+Python library and command line for **Text Tables** (`.txtab`): CSV that describes itself. The data stays plain text; lines with `#` above it say what the columns mean, their types, keys and notes.
 
 - Specification and guide: [texttables.dev](https://texttables.dev), source in [boligolov/txtab](https://github.com/boligolov/txtab)
-- Text Tables 0.1 (draft). No dependencies beyond the standard library. Python 3.10+.
-- Conformance: passes all 204 fixtures of the shared corpus, `.txtab.zip` with Store, Deflate, BZIP2 and LZMA included.
+- Text Tables 1 (draft) with all its extensions: constraints, formats, analytics, sizes, links, archive.
+- Python 3.10+, no dependencies. Drivers are needed only to reach a database other than SQLite.
 
 ## Install
 
 ```sh
-pip install -e .            # from a checkout
-pip install -e ".[test]"    # with pytest and pyyaml for the tests
+pip install -e .                       # from a checkout
+pip install -e ".[postgres,mysql]"     # with drivers; there is also duckdb
 ```
-
-## Use
-
-```python
-import txtab
-
-f = txtab.load("shop.txtab")        # .txtab or .txtab.zip; opens reference= files and column directories
-if not f.ok:
-    print(f.doc.error)              # the first FAIL, with its line
-for d in f.diagnostics:             # warnings (and the error), in file order
-    print(d)
-
-orders = f.doc.table("orders")
-orders.rows, orders.rows_read       # declared and read
-orders.meta["grain"]                # meta-grain
-orders.aggregates["sum"]            # agg-sum, one value per physical column
-[(c.name, c.type, c.attrs.get("unit")) for c in orders.columns]
-orders.data.header, orders.data.records[:5]
-```
-
-Parsing bytes, without the file system:
-
-```python
-doc = txtab.parse(data)                       # Doc: recognized, ok, error, diagnostics, tables, …
-applied = txtab.apply_sql(doc, "postgres-17")            # applied.statements: pre-data, then post-data, in file order
-text = txtab.describe_csv(csv_text, "orders.csv")        # plain CSV → a .txtab that describes it
-```
-
-`apply_sql` takes `source=` for `sql-* <dialect> reference=<file>.sql` lines; `load()` keeps its own as `f.source`. A script that cannot be read is skipped with a `sql-reference-not-found` warning, which `load()` also adds to `f.diagnostics`.
-
-Values are strings as written in the file (after CSV unquoting). Nulls are empty fields or the table's `null=` marker: `table.is_null(value)`. The parser never converts types or substitutes `default=`, as the spec requires.
 
 ## Command line
 
 ```sh
-txtab verify FILE...              # errors and warnings; rows-mismatch and columns-mismatch fail; exit 1 on failure
-txtab peek FILE                   # the system lines: the schema without the data (an archive: its ZIP comment)
-txtab sql DIALECT FILE            # SQL for a database, in execution order [--section pre-data|post-data] [--strict]
-txtab describe FILE.csv [-o OUT]  # describe a plain CSV/TSV as Text Tables
+txtab verify FILE...                   # check files, their data and the checksum files next to them
+txtab peek FILE                        # the description without the data
+txtab doc FILE [-o OUT.md]             # the description as a page of Markdown
+txtab describe DATA.csv                # write DATA.txtab, which describes a CSV file without changing it
+
+txtab dump DATABASE -o shop.txtab      # tables, their description and data; also writes shop.txtab.sha256
+txtab restore shop.txtab DATABASE      # make the tables and fill them
+txtab ddl DIALECT FILE [--data]        # print the SQL instead of running it
+txtab sum FILE [-a md5]                # write a checksum file: sha256, or sha512, sha1, md5
 ```
 
 `python -m txtab` works the same without installing the script.
 
-## Tests
-
-The tests run the shared corpus in `texttables/fixtures` (a sibling checkout of [boligolov/txtab](https://github.com/boligolov/txtab)), or `$TXTAB_FIXTURES`:
+### Backup and restore
 
 ```sh
-pytest                              # every fixture is a test
-python tests/fixtures_runner.py     # the same, as a report; optional filter: archive/
+txtab dump postgres://me@localhost/shop -o shop.txtab
+txtab restore shop.txtab sqlite:copy.db
 ```
+
+| | Address | dump | restore |
+| --- | --- | --- | --- |
+| SQLite | `sqlite:shop.db` | yes | yes |
+| PostgreSQL | `postgres://user@host/shop` | yes | yes |
+| MySQL, MariaDB | `mysql://user@host/shop`, `mariadb://…` | yes | yes |
+| DuckDB | `duckdb:shop.duckdb` | | yes |
+| SQL Server, Oracle, ClickHouse | | | as SQL: `txtab ddl mssql shop.txtab --data` |
+
+Leave the password out of the address: `PGPASSWORD`, `~/.pgpass` and `MYSQL_PWD` work as usual.
+
+- **What does not fit is reported.** Views, triggers, functions, `CHECK`, partial indexes and the like are not in the file; `dump` lists them, and `restore` lists what the new database cannot do. For a complete copy of a database use its own tools.
+- **Names** in a file are letters, digits and `_`. A column called `First Name` becomes `First_Name`, and keeps the old name as its title.
+- **A value that does not fit its type**, such as `infinity` in a date, is kept as the database shows it, and its column becomes a text with the type of the database next to it.
+- **`restore` checks first.** It stops when a checksum differs or `verify` would fail; `--force` goes on.
+- **`restore` never drops or changes a table.** If something fails, everything is undone, except in MySQL and MariaDB, which cannot undo `CREATE TABLE`.
+- **SQL written in the file** runs only with `--run-sql`: a file may come from anyone.
+- `dump` needs little memory for a table of any size; the other commands load the whole file.
+
+### Checksums
+
+`shop.txtab.sha256` is what `sha256sum` writes, so `sha256sum -c shop.txtab.sha256` checks it too. It lists the `.txtab` and every file it refers to.
+
+## Library
+
+```python
+import txtab
+
+doc = txtab.load("orders.txtab")       # .txtab or .txtab.zip, with the files it refers to
+doc.ok, doc.error                      # readable? if not, why
+doc.verified, doc.diagnostics          # what `txtab verify` says
+
+t = doc.table("orders")
+t.header_cells, t.records              # texts as written; a null is None
+t.columns["amount"]["unit"]            # attributes of a column line
+t.primary_key, t.foreign_keys, t.labels, t.meta
+t.aggregates, t.links, t.parsed        # from the extensions
+doc.notes, doc.sql
+
+txtab.parse(data)                      # the same from bytes
+```
+
+Values are not converted: `type` of a column says what they are, and `parsed` has what `parse-as` asks for.
+
+Changing a file keeps the rest of it: comments, notes, unknown lines, the way values are written.
+
+```python
+e = txtab.Editor(open("orders.txtab", "rb").read())
+t = e.table("orders")
+t.rows.sort(key=lambda r: r["id"])                     # an ordinary list; notes and comments move with their records
+t.rows[0]["amount"] = "5.00"
+t.set_column("amount", unit="USD", description="With VAT")
+open("orders.txtab", "wb").write(e.bytes())            # rows=, order= and aggregates are corrected or dropped
+```
+
+SQL for a database, without running it:
+
+```python
+txtab.sql_for(doc, "postgres")                 # what is written in the file for this database
+txtab.sql_for(doc, "postgres", "sql-dql")      # only the queries
+
+s = txtab.script(doc, "postgres")              # CREATE TABLE from the description, with the file's own SQL in its place
+s.before, s.after, s.notes             # statements before and after the data, and what the database cannot do
+```
+
+## Tests
+
+```sh
+pip install -e ".[test]"
+pytest
+```
+
+They run the fixtures of the specification from `../texttables`, or from `$TXTAB_SPEC`.
 
 ## Layout
 
 | Module | What |
 | --- | --- |
-| `parse.py` | bytes → `Doc`: recognition, encodings, first line, blocks, records by count with recovery, columns, aggregates, notes, links, charts, SQL; the first FAIL stops it |
-| `external.py` | Opens `reference=` files and `storage=columns` directories through a `Source` |
-| `archive.py` | `.txtab.zip`: the main file, entries, the ZIP comment |
-| `sql.py` | Statements for a target dialect |
-| `describe.py` | CSV → `.txtab` |
-| `errors.py` | The error-code registry of `spec/errors.md` |
-| `cli.py` | `txtab` |
-
-A TypeScript implementation lives in the specification repository (`website/src/lib/txtab`, used by the playground); a Go one in [txtab-golang](https://github.com/boligolov/txtab-golang). They follow the same structure.
-
-## License
-
-MIT
+| `parse.py`, `extensions.py`, `archive.py`, `reader.py` | Bytes to `Doc`: the core, the extensions, archives, `parse()` and `load()` |
+| `write.py`, `edit.py`, `describe.py` | A new file, a changed file, a description of a CSV |
+| `ddl.py`, `connect.py`, `dump.py`, `restore.py` | Databases |
+| `document.py`, `sums.py`, `cli.py` | Markdown, checksums, the `txtab` command |
+| `data/` | `core.json`, `extensions.json`, `ddl.json`: copies from the specification, which the code is driven by |
