@@ -245,6 +245,10 @@ def in_schema(t, db, schemas):
     return bool(schemas and t.get("schema") and "schemas" in RULES[db])
 
 
+# the kinds of own_types
+KINDS = {**dict.fromkeys(("byte", "short", "int", "long", "decimal", "double"), "number"), "string": "text", "date": "date", "datetime": "datetime"}
+
+
 def check(c, t, db, sql, needed, notes):
     """The condition of the CHECK of a column, or None. What cannot be checked is reported."""
     d, name, n, limits = RULES[db], quote(in_db(c), db), c["name"], c.get("limits", {})
@@ -254,10 +258,11 @@ def check(c, t, db, sql, needed, notes):
     left(["pattern"] if "pattern" in limits else [], "every database has its own regular expressions")
     not_on = d["keys"].get("check_not_on", [])
     actions = {f"{k} {f[k].replace(' ', '-')}" for f in t.get("foreign-key", []) if n in f["columns"] for k in ("on-delete", "on-update") if f.get(k) and f[k].replace(" ", "-") in d["keys"][k.replace("-", "_")]}
-    if c.get("sql-type", {}).get(db):
-        return left(keys, "the type is from sql-type")
     if array:
         return left(keys, "the column is an array")
+    own = c.get("sql-type", {}).get(db)
+    if own and not re.fullmatch(d["own_types"].get(KINDS.get(b), "(?!)"), own.lower()):
+        return left(keys, "the type is from sql-type")
     if c.get("identity") and "identity" in not_on:
         return left(keys, "the database numbers the column")
     if actions & set(not_on):
@@ -544,7 +549,7 @@ def script(doc: Doc, dialect: str, schemas: bool = False) -> Script:
             made_in.append(place[0])
             how = RULES[db]["schemas"]
             if "create" in how:
-                out.before.append(how["create"].format(schema=quote(place[0], db), schema_text=text(place[0], db)))
+                out.before.append(how["create"].format(schema=quote(place[0], db), schema_text=text(place[0], db), schema_name_text=text(quote(place[0], db), db)))
             if "note" in how:
                 out.notes.append(f"{place[0]}: {how['note']}")
         t["start"] = {c["name"]: start(read[t["name"]], c["position"]) for c in t["columns"] if c.get("identity") and read[t["name"]].read}

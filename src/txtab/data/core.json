@@ -109,7 +109,7 @@
       "misplaced_keys": ["texttables", "tables"],
       "keys": {
         "name": {"kind": "identifier", "invalid": "table-name-invalid", "meaning": "Unique in the file"},
-        "schema": {"kind": "identifier", "invalid": "table-name-invalid", "meaning": "Database schema the table is in; not part of its name in this file"},
+        "schema": {"kind": "sql-name", "meaning": "Database schema the table is in; not part of its name in this file"},
         "sql-name": {"kind": "sql-name", "meaning": "The table's name in a database instead of name; everything in the file uses name"},
         "description": {"kind": "text", "meaning": "What the table holds, free text"},
         "rows": {"kind": "uint", "meaning": "Number of data records, header row not counted"},
