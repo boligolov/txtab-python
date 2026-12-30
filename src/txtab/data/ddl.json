@@ -7,13 +7,17 @@
   "notes": [
     "How to write a CREATE TABLE for a table described by the core, as data, one entry per SQL dialect of core.json.",
     "Order of statements: identity.before, CREATE TABLE of every table (a table after those it refers to, where foreign_key is in_table), identity.before_data, the data, identity.after_data, comments, indexes, and foreign keys last.",
-    "identity.types replaces the column's SQL type; identity.key is added inside the table when no primary or unique key starts with the column. A key or an index with a column whose SQL type matches keys.not_in_keys, or longer than keys.max_bytes, is left out and reported.",
+    "identity.types replaces the column's SQL type; identity.key is added inside the table when no primary or unique key starts with the column. When the records are known, ' start with ' and the number after the largest one is added to a create sequence of identity.before, and identity.note is not reported. A key or an index with a column whose SQL type matches keys.not_in_keys, or longer than keys.max_bytes, is left out and reported.",
     "A unique line that repeats the primary key or another one is written once. With keys.one_index_per_columns so is an index that repeats a key.",
-    "foreign_key 'in_table, target first': the table referred to must exist, and have a primary or unique key of these columns in this order; reorder the pairs, and leave out and report a key that closes a circle.",
+    "A foreign key refers to the primary key or a unique key of its target: reorder the pairs as in that key, the primary key first, and leave out and report one that refers to no key. With unique 'index where not null' a unique key with a column that may be null is no key here.",
+    "foreign_key 'in_table, target first': the table referred to must exist; leave out and report a foreign key that closes a circle.",
+    "keys.on_delete_not_on: with such a column in the foreign key, on delete is left out and reported. A column of the primary key is required too; default and default-by are defaults.",
+    "keys.one_cascade_path: a record may be reached by on delete in one way only. In the order of the file, on delete (cascade, set-null and set-default alike) is left out and reported when the table refers to itself or a second path between two tables would appear.",
+    "Generated names: ix_<table>_<n> for an index, uq_<table>_<n> for a unique index, both by position from 0 among those that are written; fk_<table>_<n> with keys.foreign_key_named; ck_<table>_<column> for a check after the data or with keys.check_named; seq_<table>_<column>. A name longer than 60 bytes is its first 40 characters, _ and the first 8 hex digits of its SHA-256.",
     "A sql-pre-data line of the dialect in a table block whose statement starts with CREATE TABLE replaces all that is generated for that table: what a person wrote wins. Other sql-pre-data lines run before all tables, sql-post-data lines after everything.",
     "sql-type for the dialect replaces the type; then enum makes no check.",
     "Everything a database cannot do is reported: every note that was used, warnings, and each key left out. Nothing is dropped silently.",
-    "Names are always quoted, with the closing quote doubled inside. A name longer than name_max is an error, not a cut."
+    "Names are always quoted, with the closing quote doubled inside. A name longer than name_max, or with one of not_in_names, is an error, not a cut."
   ],
   "types_note": "types: SQL, or rules tried in order. A rule fits when the type has the parameters in with, none of them is above max, and, with key = true, the column is in a primary, unique or foreign key or an index, or has an enum. An unsigned type is '<type> unsigned'; array wraps the element's type. A parameter stands as {length}, {precision}, {scale}, {fraction}.",
   "dialects": {
@@ -165,6 +169,9 @@
         "index": "after_data",
         "check": "in_table",
         "on_delete": ["restrict", "cascade", "set-null"],
+        "check_named": true,
+        "foreign_key_named": true,
+        "on_delete_not_on": ["set-null: required"],
         "max_bytes": {"total": 3072, "character": 4},
         "not_in_keys": "json|(tiny|medium|long)?(text|blob)"
       }
@@ -245,6 +252,8 @@
         "index": "after_data",
         "check": "in_table",
         "on_delete": ["restrict", "cascade", "set-null"],
+        "foreign_key_named": true,
+        "on_delete_not_on": ["set-null: required"],
         "max_bytes": {"total": 3072, "character": 4},
         "not_in_keys": "json|(tiny|medium|long)?(text|blob)"
       }
@@ -325,6 +334,8 @@
         "index": "after_data",
         "check": "in_table",
         "on_delete": ["cascade", "set-null", "set-default"],
+        "on_delete_not_on": ["identity", "set-null: required", "set-default: required without default"],
+        "one_cascade_path": true,
         "not_in_keys": ".*\\(max\\)"
       },
       "warnings": ["Text is compared without case and without trailing spaces: 'a', 'A' and 'a ' are one key."]
@@ -334,6 +345,7 @@
       "tested": "Free 23.26",
       "quote": ["\"", "\""],
       "name_max": {"length": 128, "in": "bytes"},
+      "not_in_names": "\"",
       "types": {
         "byte": "number(3)",
         "byte unsigned": "number(3)",
@@ -437,7 +449,7 @@
         "datetime": [{"sql": "DateTime64({fraction},'UTC')", "with": ["fraction"]}, {"sql": "DateTime64(6,'UTC')"}],
         "datetimetz": [{"sql": "DateTime64({fraction},'UTC')", "with": ["fraction"]}, {"sql": "DateTime64(6,'UTC')"}],
         "binary": "String",
-        "array": "Array({type})"
+        "array": "Array(Nullable({type}))"
       },
       "literals": {
         "boolean": ["true", "false"],

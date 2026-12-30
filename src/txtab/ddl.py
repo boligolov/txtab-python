@@ -75,6 +75,8 @@ def quote(n, db):
     limit = q.get("name_max")
     if limit and len(n.encode() if limit["in"] == "bytes" else n) > limit["length"]:
         raise DdlError(f"{RULES[db]['name']}: the name is too long: {n}")
+    if any(c in n for c in q.get("not_in_names", "")):
+        raise DdlError(f"{q['name']}: a name cannot have {q['not_in_names']}: {n}")
     a, b = q["quote"]
     return a + n.replace(b, b + b) + b
 
@@ -143,24 +145,49 @@ def short(name):
     return name if len(name.encode()) <= 60 else name[:40] + "_" + hashlib.sha256(name.encode()).hexdigest()[:8]
 
 
-def ordered(ts, db):
-    """Tables in the order to create them; for a database that needs the target first, without the foreign keys that close a circle."""
-    if RULES[db]["keys"]["foreign_key"] != "in_table, target first":
+def ordered(ts, db, own=()):
+    """Tables in the order to create them, with the foreign keys the database can have. `own`: tables made by other SQL."""
+    K = RULES[db]["keys"]
+    if K["foreign_key"] == "none":
         return ts
-    keys = {t["name"]: [t.get("primary-key", []), *t.get("unique", [])] for t in ts}
+    keys = {}
+    for t in ts:
+        full = {c["name"] for c in t["columns"] if c.get("required")} | set(t.get("primary-key", []))
+        keys[t["name"]] = [t.get("primary-key", []), *(u for u in t.get("unique", []) if K["unique"] != "index where not null" or set(u) <= full)]
+    first, reach = K["foreign_key"] == "in_table, target first", {t["name"]: {t["name"]} for t in ts}
     done, todo = [], list(ts)
     while todo:
         left = {t["name"] for t in todo}
-        t = next((t for t in todo if not {f["table"] for f in t.get("foreign-key", [])} & left - {t["name"]}), todo[0])
+        t = next((t for t in todo if not {f["table"] for f in t.get("foreign-key", [])} & left - {t["name"]}), todo[0]) if first else todo[0]
         todo.remove(t)
-        fks, notes = [], []
+        me, fks, notes = t["name"], [], list(t.get("notes", []))
         for f in t.get("foreign-key", []):
-            key = next((k for k in keys[f["table"]] if sorted(k) == sorted(f["target"])), None)
-            if f["table"] in left - {t["name"]} or key is None:
-                notes.append(f"the foreign key to {f['table']} is left out: it closes a circle, or its target is no key")
+            if f["table"] not in own and f["table"] in keys:
+                key = next((k for k in keys[f["table"]] if sorted(k) == sorted(f["target"])), None)
+                if key is None:
+                    notes.append(f"the foreign key to {f['table']} is left out: its target is no key")
+                    continue
+                pairs = dict(zip(f["target"], f["columns"]))
+                f = {**f, "target": key, "columns": [pairs[k] for k in key]}
+            if first and f["table"] in left - {me}:
+                notes.append(f"the foreign key to {f['table']} is left out: it closes a circle")
                 continue
-            pairs = dict(zip(f["target"], f["columns"]))
-            fks.append({**f, "target": key, "columns": [pairs[k] for k in key]})
+            act, cols = (f.get("on-delete") or "").replace(" ", "-"), [c for c in t["columns"] if c["name"] in f["columns"]]
+            needed = [c for c in cols if c.get("required") or c["name"] in t.get("primary-key", [])]
+            refused = {"identity": any(c.get("identity") for c in cols), "set-null: required": act == "set-null" and needed,
+                       "set-default: required without default": act == "set-default" and any(c.get("default") is None and not c.get("default-by") for c in needed)}
+            if act in K["on_delete"] and any(refused[x] for x in K.get("on_delete_not_on", [])):
+                notes.append(f"no on delete {f['on-delete']} from {f['table']}: the database does not allow it for these columns")
+                f, act = {**f, "on-delete": ""}, ""
+            if K.get("one_cascade_path") and act in K["on_delete"]:
+                above, below = [n for n, to in reach.items() if f["table"] in to], reach.get(me, {me})
+                if any(reach[n] & below for n in above):
+                    notes.append(f"no on delete {f['on-delete']} from {f['table']}: the database allows one path")
+                    f = {**f, "on-delete": ""}
+                else:
+                    for n in above:
+                        reach[n] = reach[n] | below
+            fks.append(f)
         done.append({**t, "foreign-key": fks, "notes": notes})
     return done
 
@@ -241,7 +268,7 @@ def create(t, db):
             b = parse_type(c["type"])[0]
             check = f"{name} in ({', '.join(value(v, c, db) if b in INT else text(v, db) for v in c['enum'])})"
             if K["check"] == "in_table":
-                line += f" check ({check})"
+                line += (f" constraint {Q(short('ck_' + t['name'] + '_' + n))}" if K.get("check_named") else "") + f" check ({check})"
             else:
                 after.append(f"alter table {table} add constraint {Q(short('ck_' + t['name'] + '_' + n))} check {check}")
         if c.get("description"):
@@ -269,7 +296,7 @@ def create(t, db):
             notes.append("no indexes")
         else:
             after.append(f"create index {Q(short('ix_' + t['name'] + '_' + str(n)))} on {table} ({names(x)})")
-    for f in fks:
+    for n, f in enumerate(fks):
         if K["foreign_key"] == "none":
             notes.append("no foreign keys")
             continue
@@ -282,7 +309,8 @@ def create(t, db):
         if K["foreign_key"].startswith("in_table"):
             lines.append(q)
         else:
-            last.append(f"alter table {table} add {q}")
+            own = f"constraint {Q(short('fk_' + t['name'] + '_' + str(n)))} " if K.get("foreign_key_named") else ""
+            last.append(f"alter table {table} add {own}{q}")
     end = d.get("after_table", "").replace("{key}", f"({names(pk)})" if pk else "tuple()")
     if t.get("description"):
         if "in_table" in C:
@@ -388,7 +416,7 @@ def script(doc: Doc, dialect: str) -> Script:
         raise DdlError("a table without a name: write # table name=…")
     foreign = []
     read = {t.name: t for t in doc.tables}
-    for t in ordered(tables(doc) if all(names.values()) else [table(t) for t in todo], db):
+    for t in ordered(tables(doc) if all(names.values()) else [table(t) for t in todo], db, made):
         out.order.append(t["name"])
         if t["name"] in made:
             out.before += made.pop(t["name"])
@@ -398,7 +426,7 @@ def script(doc: Doc, dialect: str) -> Script:
         before, after, notes = create(t, db)
         out.before += before
         for q in after:
-            (foreign if re.match(r"alter table .* add foreign key ", q) else out.after).append(q)
+            (foreign if re.match(r"alter table .* add (constraint .* )?foreign key ", q) else out.after).append(q)
         out.notes += [f"{t['name']}: {n}" for n in notes]
     for p, sql in own.items():   # tables without a name
         if names[p] is None:

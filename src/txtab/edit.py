@@ -19,7 +19,7 @@ from collections import Counter
 from typing import Any, Optional
 
 from .extensions import link_line
-from .parse import Doc, Table, note_of, split_line
+from .parse import Doc, Table, note_of
 from .reader import parse
 from .write import csv_field, escape, token
 
@@ -43,6 +43,25 @@ def with_keys(line: str, changes: dict[str, Any]) -> str:
 
 def _tokens(k: str, v: Any) -> list[str]:
     return [token(k, "1" if x is True else str(x)) for x in (v if isinstance(v, list) else [v]) if x is not None and x is not False]
+
+
+def raw_fields(line: str, delim: str, quote: Optional[str]) -> list[str]:
+    """The fields of a record with their quotes."""
+    out, i = [], 0
+    while True:
+        end = i
+        if quote is not None and line.startswith(quote, i):
+            end = i + 1
+            while True:
+                end = line.index(quote, end) + 1
+                if not line.startswith(quote, end):
+                    break
+                end += 1
+        end = line.find(delim, end)
+        if end < 0:
+            return [*out, line[i:]]
+        out.append(line[i:end])
+        i = end + 1
 
 
 class Row:
@@ -117,9 +136,8 @@ class EditTable:
             raise ValueError(f"{len(r.values)} values instead of {self.read.width}")
         if r.raw is not None and r.values == r.was:
             return r.raw
-        was = split_line(r.raw, self.read.d, self.read.q, 0) if r.raw is not None else None
-        out = [was[i] if was and v == r.was[i] else self.field(i, v) for i, v in enumerate(r.values)]
-        return self.read.d.join(csv_field(v, len(out) == 1, self.read.d, self.read.q) for v in out)
+        was, d, q = raw_fields(r.raw, self.read.d, self.read.q) if r.raw is not None else None, self.read.d, self.read.q
+        return d.join(was[i] if was and v == r.was[i] else csv_field(self.field(i, v), len(r.values) == 1, d, q) for i, v in enumerate(r.values))
 
     def field(self, i: int, v: Optional[str]) -> str:
         read = self.read.readers[i] if self.read.readers else (lambda x: x)
