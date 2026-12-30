@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "txtab"
 version = "1.0.0.dev0"
-description = "Text Tables (.txtab): plain text tables that describe themselves. Reader, validator, SQL generator and command line."
+description = "Text Tables (.txtab): plain text tables that describe themselves. Reads, checks, writes and changes them, and makes SQL."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -20,16 +20,10 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
-postgres = ["psycopg[binary]>=3.1"]
-mysql = ["PyMySQL>=1.1"]
-duckdb = ["duckdb>=1.0"]
 
 [project.urls]
 Homepage = "https://texttables.dev"
 Specification = "https://github.com/boligolov/txtab"
-
-[project.scripts]
-txtab = "txtab.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

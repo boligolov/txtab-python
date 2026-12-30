@@ -3,6 +3,7 @@
 >>> s = script(doc, "postgres")
 >>> s.before, s.after      # statements before and after the data
 >>> s.notes                # what the database cannot do
+>>> list(statements(doc, s))   # the same with INSERT statements for the data
 
 Nothing is dropped silently: whatever a database cannot do is in the notes.
 """
@@ -14,6 +15,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .errors import _load
@@ -390,7 +392,10 @@ def statement(doc: Doc, s: dict) -> str:
     raw = doc.open(s["reference"]) if doc.open else None
     if raw is None:
         raise DdlError(f"line {s['line']}: the script {s['reference']} cannot be read")
-    return raw.decode("utf-8-sig").strip()
+    try:
+        return raw.decode("utf-8-sig").strip()
+    except UnicodeDecodeError:
+        raise DdlError(f"line {s['line']}: the script {s['reference']} is not UTF-8") from None
 
 
 def script(doc: Doc, dialect: str) -> Script:
@@ -434,3 +439,62 @@ def script(doc: Doc, dialect: str) -> Script:
     out.after += foreign + extra
     out.notes += RULES[db].get("warnings", [])
     return out
+
+
+ROWS, SIZE = 500, 500_000
+"""Records, and bytes, of one INSERT."""
+
+# moments are written in UTC without saying so; a 0 stays a 0 in a numbered column; 0000-00-00 comes back as it was
+SESSION = dict.fromkeys(("mysql", "mariadb"), ("set time_zone = '+00:00'", "set sql_mode = 'STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO'"))
+"""Statements that make the connection read the values as they are written."""
+
+
+def statements(doc: Doc, s: Script) -> Iterator[str]:
+    """All the SQL that makes the tables and fills them, in the order to run it: one statement at a time, without the semicolon.
+    A script of the file comes as one, with several statements in it."""
+    db = s.dialect.partition("-")[0]
+    yield from SESSION.get(db, ())
+    yield from s.before
+    described = {t["name"]: t for t in tables(doc)}
+    for n in s.order:
+        t, columns = doc.table(n), described[n]["columns"]
+        if not t.read:
+            raise DdlError(f"{n}: the data in {t.reference} cannot be read")
+        if not t.records:
+            continue
+        at = [(c["position"], c) for c in columns if c["position"] < (t.width or 0)]
+        own = [q.format(table=quote(n, db)) for k in ("before_data", "after_data") for q in RULES[db]["identity"].get(k, []) if "identity_insert" in q] if any(c.get("identity") for c in columns) else []
+        yield from own[:1]
+        head = f"insert into {quote(n, db)} ({', '.join(quote(c['name'], db) for _, c in at)}) values\n"
+        first = RULES[db]["keys"]["foreign_key"] == "in_table, target first"
+        for records in _levels(t) if first else [t.records]:
+            part, size = [], len(head.encode())
+            for r in records:
+                row = "(" + ", ".join([value(r[p], c, db) for p, c in at]) + ")"
+                length = len(row.encode())
+                if part and (len(part) == ROWS or size + length > SIZE):
+                    yield head + ",\n".join(part)
+                    part, size = [], len(head.encode())
+                size += length + (2 if part else 0)   # and a comma with a line break
+                part.append(row)
+            yield head + ",\n".join(part)
+        yield from own[1:]
+    yield from s.after
+
+
+def _levels(t: Table) -> list[list]:
+    """The records in groups: those that refer to records of the same table come in a later group than these."""
+    links = [([t.bindings[c] for c in f["columns"]], [t.bindings[c] for c in f["target"]]) for f in t.foreign_keys if f["table"] == t.name]
+    links = [(a, b) for a, b in links if None not in a + b]
+    left, out = t.records, []
+    while links and left:
+        there = [{tuple(r[p] for p in b) for r in left} for _, b in links]
+        ready, later = [], []
+        for r in left:
+            waits = any(None not in (k := tuple(r[p] for p in a)) and k in keys for (a, _), keys in zip(links, there))
+            (later if waits else ready).append(r)
+        if not ready:
+            break   # a circle: the database will say so
+        out.append(ready)
+        left = later
+    return [*out, left] if left else out

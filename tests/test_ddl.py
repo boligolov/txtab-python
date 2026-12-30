@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 import txtab
-from txtab.ddl import RULES, DdlError, script
+from txtab.ddl import RULES, DdlError, script, statements
 
 SHOP = """# texttables=1
 # table name=orders primary-key=id description="Orders of the shop"
@@ -71,7 +71,10 @@ def test_script_from_a_file(tmp_path):
     f.write_text("# texttables=1\n# sql-pre-data postgres reference=schema.sql\n# table name=t\n# column name=a type=int\na\n1\n", encoding="utf-8")
     assert script(txtab.load(f), "postgres").before[0] == "create type mood as enum ('ok')"
     (tmp_path / "schema.sql").unlink()
-    with pytest.raises(DdlError, match="schema.sql"):
+    with pytest.raises(DdlError, match="schema.sql cannot be read"):
+        script(txtab.load(f), "postgres")
+    (tmp_path / "schema.sql").write_bytes(b"select '\xff'")
+    with pytest.raises(DdlError, match="schema.sql is not UTF-8"):
         script(txtab.load(f), "postgres")
 
 
@@ -101,14 +104,12 @@ def test_arrays_keep_what_is_written():
 
 
 def test_mysql_reads_moments_in_utc():
-    from txtab.restore import statements
     d = doc("# texttables=1\n# table name=t\n# column name=a type=datetimetz\na\n2026-01-01T03:00:00+03:00\n")
     out = list(statements(d, script(d, "mysql")))
     assert out[0] == "set time_zone = '+00:00'" and "'2026-01-01 00:00:00'" in out[-1]
 
 
 def test_duckdb_gets_the_record_referred_to_first():
-    from txtab.restore import statements
     d = doc("# texttables=1\n# table name=t primary-key=id\n# column name=id type=int\n# column name=boss type=int references=t\nid;boss\n1;3\n2;1\n3;\n4;3\n")
     out = [q.partition("values\n")[2] for q in statements(d, script(d, "duckdb")) if q.startswith("insert")]
     assert out == ["(3, NULL)", "(1, 3),\n(4, 3)", "(2, 1)"]
@@ -120,3 +121,20 @@ def test_sql_written_in_the_file():
     assert txtab.sql_for(d, "postgres") == ["CREATE TABLE t (a int)", "ANALYZE", "SELECT 1"]
     assert txtab.sql_for(d, "postgres-18", "sql-post-data") == [] and txtab.sql_for(d, "postgres", "sql-dql") == ["SELECT 1"]
     assert txtab.sql_for(d, "sqlite") == []
+
+
+def test_data_gets_into_a_database():
+    d = doc("# texttables=1\n# table name=t primary-key=id\n# column name=id type=long identity=1\n# column name=ok type=boolean true=Y false=N\n# column name=b type=binary\n"
+            "# column name=s type=string null=\\N escape=backslash\nid;ok;b;s\n" + "".join(f"{i};Y;AP8=;it's\\n\"{i}\"\n" for i in range(1, 1200)) + "2000;N;;\n2001;;;\\N\n")
+    out = list(statements(d, script(d, "sqlite")))
+    assert len([q for q in out if q.startswith("insert")]) == 3   # 500 records each
+    db = sqlite3.connect(":memory:")
+    db.executescript(";\n".join(out) + ";")
+    got = db.execute("select * from t order by id").fetchall()
+    assert len(got) == 1201 and got[0] == (1, 1, b"\x00\xff", 'it\'s\n"1"') and got[-2:] == [(2000, 0, b"", ""), (2001, None, b"", None)]
+
+
+def test_data_that_is_not_there():
+    d = doc("# texttables=1\n# table name=t reference=absent.csv\n# column name=a type=int\n")
+    with pytest.raises(DdlError, match="absent.csv cannot be read"):
+        list(statements(d, script(d, "sqlite")))

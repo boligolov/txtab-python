@@ -8,7 +8,7 @@ from typing import Optional, Union
 
 from . import archive as _archive
 from . import extensions as _extensions
-from .errors import EXTENSIONS, Fail
+from .errors import EXTENSIONS, Diagnostic, Fail
 from .parse import Doc, parse_core
 
 ALL = tuple(EXTENSIONS)
@@ -58,3 +58,20 @@ def load(path: Union[str, os.PathLike], extensions: Iterable[str] = ALL) -> Doc:
         data = f.read()
     base = os.path.dirname(os.path.abspath(path))
     return (parse_archive if path.lower().endswith(".zip") else parse)(data, base, extensions)
+
+
+def peek(data: bytes) -> Optional[str]:
+    """The description of a .txtab or a .txtab.zip without the data, as it is written; None when it is not a Text Tables
+    file. The data is not checked. Raises ValueError when the file cannot be read."""
+    ours = lambda b: b.removeprefix(b"\xef\xbb\xbf").startswith(b"# texttables=")
+    try:
+        if data.startswith(b"PK"):
+            a = _archive.Archive(data)
+            if ours(a.comment):
+                return a.comment.decode("utf-8", "replace")
+            data = a.main
+        return "".join(s + "\n" for s in _archive.description(data)) if ours(data) else None
+    except Fail as f:
+        raise ValueError(str(f.diagnostic)) from None
+    except UnicodeDecodeError:
+        raise ValueError(str(Diagnostic("encoding-invalid-bytes"))) from None

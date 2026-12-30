@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from .errors import CORE
-from .parse import codec_of, csv_records, value_fits
+from .errors import CORE, Fail
+from .parse import codec_of, csv_records, fits, value_fits
 from .write import identifier, kv
 
 TYPES = ["int", "long", "decimal", "double", "boolean", "date", "datetime", "datetimetz", "time", "uuid"]
@@ -51,7 +51,8 @@ def infer(values: list[str]) -> tuple[Optional[str], Optional[str]]:
 
 
 def describe(data: bytes, file_name: str, encoding: Optional[str] = None, delim: Optional[str] = None) -> str:
-    """The text of a .txtab for a CSV file next to it. Raises ValueError when the file cannot be read as a table."""
+    """The text of a .txtab for a CSV file next to it, called `file_name`. The encoding is UTF-8 when it is not given; the
+    delimiter (a character, or comma, tab, semicolon, pipe) is guessed. Raises ValueError when it cannot be read as a table."""
     label = encoding or "utf-8"
     codec = codec_of(label)
     if codec is None:
@@ -64,8 +65,15 @@ def describe(data: bytes, file_name: str, encoding: Optional[str] = None, delim:
         text = data.decode(codec)
     except UnicodeDecodeError as e:
         raise ValueError(f"not {label}, at byte {e.start}: name the encoding") from None
+    if "\0" in text:
+        raise ValueError(f"not {label}: it has U+0000")
     delim = delim or guess_delim(text)
-    records = list(csv_records(text, CORE["names"]["delim"].get(delim, delim), '"'))
+    if not fits("delim", delim):
+        raise ValueError(f"{delim} is no delimiter")
+    try:
+        records = list(csv_records(text, CORE["names"]["delim"].get(delim, delim), '"'))
+    except Fail as f:
+        raise ValueError(str(f.diagnostic)) from None
     if not records:
         raise ValueError("the file is empty")
     header, rows = records[0][1], records[1:]

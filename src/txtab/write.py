@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import IO, Any, Optional
+from typing import IO, Any, Optional, Union
 
 from .archive import make_comment
 from .errors import CORE, EXTENSIONS
@@ -61,14 +61,19 @@ class NewTable:
     name: str
     columns: list[dict[str, Any]]
     """Attributes of the column lines; keys that are no attributes are the caller's own. The default is written as it is meant: escaping is done here."""
-    rows: Callable[[], Iterable[Sequence[Optional[str]]]]
-    """Gives the records from the start each time; None is null. Every call has to give the same ones."""
+    rows: Union[Sequence[Sequence[Optional[str]]], Callable[[], Iterable[Sequence[Optional[str]]]]]
+    """The records; None is null. For data that does not fit in memory, a function: it gives the records from the start each
+    time, and has to give the same ones."""
     attrs: dict[str, Any] = field(default_factory=dict)
     """Of the table line, without name= and rows=."""
     lines: list[str] = field(default_factory=list)
     """System lines after the columns, without the '# '."""
     downgrade: Optional[Callable[[int, str], None]] = None
     """Called with a column and a value that does not fit its type; changes the column, and rows() too if it needs to."""
+
+
+def records(t: NewTable) -> Iterable[Sequence[Optional[str]]]:
+    return t.rows() if callable(t.rows) else t.rows
 
 
 def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
@@ -79,7 +84,7 @@ def look(t: NewTable) -> tuple[int, list[tuple[str, bool]]]:
         typed = [type_of(c) is not None and c.get("type") != "string" for c in t.columns]
         seen = [{**c, "unsigned": "1" if c.get("unsigned") else "0"} for c in t.columns]   # as a reader sees them
         again = False
-        for r in t.rows():
+        for r in records(t):
             count += 1
             for i, v in enumerate(r):
                 if v is None:
@@ -149,7 +154,7 @@ def write_tables(out: IO[str], tables: Iterable[NewTable], lines: Iterable[str] 
         header = [c.get("title", c["name"]) for c in t.columns]
         out.write((quoted(header[0]) if alone and any(x in header[0] for x in NATIVE["delim_suspects"]) else ";".join(csv_field(h, alone) for h in header)) + "\n")
         written = 0
-        for r in t.rows():
+        for r in records(t):
             written += 1
             out.write(";".join([csv_field(null if v is None else escape(v) if esc else v, alone) for v, (null, esc) in zip(r, plan)]) + "\n")
         if written != counts[t.name]:

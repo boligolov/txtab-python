@@ -91,7 +91,7 @@ def table(doc: Doc, t: Table) -> list[str]:
         out += [", ".join(facts) + ".", ""]
     found = {id(a): p for p, a in t.by_pos.items()}
     rows = [(found.get(id(a), 1 << 30), a) for a in t.columns.values()]
-    rows += [(p, {"name": h}) for p, h in enumerate(t.header_cells or []) if p not in t.by_pos]
+    rows += [(p, {"name": h or f"column {p}"}) for p, h in enumerate(t.header_cells or []) if p not in t.by_pos]
     rows.sort(key=lambda x: x[0])
     if rows:
         keys = set(t.primary_key or [])
