@@ -1,0 +1,590 @@
+{
+  "$schema": "https://texttables.dev/spec/ddl.schema.json",
+  "format": "texttables",
+  "version": "1",
+  "status": "draft",
+  "extends": "core.json",
+  "notes": [
+    "How to write a CREATE TABLE for a table described by the core, as data, one entry per SQL dialect of core.json.",
+    "Order of statements: identity.before, CREATE TABLE of every table (a table after those it refers to, where foreign_key is in_table), identity.before_data, the data, identity.after_data, comments, indexes, and foreign keys last.",
+    "identity.types replaces the column's SQL type; identity.key is added inside the table when no primary or unique key starts with the column. When the records are known, ' start with ' and the number after the largest one is added to a create sequence of identity.before, and identity.note is not reported. A key or an index with a column whose SQL type matches keys.not_in_keys, or longer than keys.max_bytes, is left out and reported.",
+    "A unique line that repeats the primary key or another one is written once. With keys.one_index_per_columns so is an index that repeats a key.",
+    "A foreign key refers to the primary key or a unique key of its target: reorder the pairs as in that key, the primary key first, and leave out and report one that refers to no key. With unique 'index where not null' a unique key with a column that may be null is no key here.",
+    "foreign_key 'in_table, target first': the table referred to must exist; leave out and report a foreign key that closes a circle.",
+    "keys.on_delete_not_on: with such a column in the foreign key, on delete is left out and reported. A column of the primary key is required too; default and default-by are defaults.",
+    "keys.one_cascade_path: a record may be reached by on delete in one way only. In the order of the file, on delete (cascade, set-null and set-default alike) is left out and reported when the table refers to itself or a second path between two tables would appear.",
+    "Generated names: ix_<table>_<n> for an index, uq_<table>_<n> for a unique index, both by position from 0 among those that are written; fk_<table>_<n> with keys.foreign_key_named; ck_<table>_<column> for a check after the data or with keys.check_named; seq_<table>_<column>. A name longer than 60 bytes is its first 40 characters, _ and the first 8 hex digits of its SHA-256.",
+    "A sql-pre-data line of the dialect in a table block whose statement starts with CREATE TABLE replaces all that is generated for that table: what a person wrote wins. Other sql-pre-data lines run before all tables, sql-post-data lines after everything.",
+    "sql-type for the dialect replaces the type; then enum makes no check.",
+    "Everything a database cannot do is reported: every note that was used, warnings, and each key left out. Nothing is dropped silently.",
+    "Names are always quoted, with the closing quote doubled inside. A name longer than name_max, or with one of not_in_names, is an error, not a cut."
+  ],
+  "types_note": "types: SQL, or rules tried in order. A rule fits when the type has the parameters in with, none of them is above max, and, with key = true, the column is in a primary, unique or foreign key or an index, or has an enum. An unsigned type is '<type> unsigned'; array wraps the element's type. A parameter stands as {length}, {precision}, {scale}, {fraction}.",
+  "dialects": {
+    "postgres": {
+      "name": "PostgreSQL",
+      "tested": "18.7",
+      "quote": ["\"", "\""],
+      "name_max": {"length": 63, "in": "bytes"},
+      "types": {
+        "byte": "smallint",
+        "byte unsigned": "smallint",
+        "short": "smallint",
+        "short unsigned": "integer",
+        "int": "integer",
+        "int unsigned": "bigint",
+        "long": "bigint",
+        "long unsigned": "numeric(20)",
+        "decimal": [
+          {"sql": "numeric({precision},{scale})", "max": {"precision": 1000}, "with": ["precision"]},
+          {"sql": "text", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "numeric"}
+        ],
+        "string": [{"sql": "varchar({length})", "with": ["length"]}, {"sql": "text"}],
+        "float": "real",
+        "double": "double precision",
+        "boolean": "boolean",
+        "date": "date",
+        "uuid": "uuid",
+        "json": "jsonb",
+        "time": [
+          {"sql": "time({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "time(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "time"}
+        ],
+        "datetime": [
+          {"sql": "timestamp({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "timestamp(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "timestamp"}
+        ],
+        "datetimetz": [
+          {"sql": "timestamptz({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "timestamptz(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "timestamptz"}
+        ],
+        "binary": "bytea",
+        "array": "{type}[]"
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "special_numbers": "'{}'",
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "+00:00",
+        "binary": "'\\x{}'",
+        "array": "{}"
+      },
+      "default_by": {"now": "current_timestamp", "today": "current_date", "uuid": "gen_random_uuid()"},
+      "identity": {
+        "column": "{name} {type} generated by default as identity",
+        "after_data": ["select setval(pg_get_serial_sequence('{table}', {name_text}), coalesce((select max({name}) from {table}), 0) + 1, false)"],
+        "types": {"numeric(20)": "bigint"}
+      },
+      "comments": {"table": "comment on table {table} is {text}", "column": "comment on column {table}.{name} is {text}"},
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "after_data",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["restrict", "cascade", "set-null", "set-default"]
+      }
+    },
+    "mysql": {
+      "name": "MySQL",
+      "tested": "8.4.13",
+      "quote": ["`", "`"],
+      "name_max": {"length": 64, "in": "characters"},
+      "types": {
+        "byte": "tinyint",
+        "byte unsigned": "tinyint unsigned",
+        "short": "smallint",
+        "short unsigned": "smallint unsigned",
+        "int": "int",
+        "int unsigned": "int unsigned",
+        "long": "bigint",
+        "long unsigned": "bigint unsigned",
+        "decimal": [
+          {"sql": "decimal({precision},{scale})", "max": {"precision": 65, "scale": 30}, "with": ["precision"]},
+          {"sql": "varchar(200)", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "decimal(65,30)", "note": "decimal without a size: decimal(65,30) assumed"}
+        ],
+        "string": [
+          {"sql": "varchar({length})", "with": ["length"], "max": {"length": 16000}},
+          {"sql": "varchar(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "longtext"}
+        ],
+        "float": "float",
+        "double": "double",
+        "boolean": "boolean",
+        "date": "date",
+        "uuid": "char(36)",
+        "json": "json",
+        "time": [
+          {"sql": "time({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "time(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "time(6)"}
+        ],
+        "datetime": [
+          {"sql": "datetime({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "datetime(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "datetime(6)"}
+        ],
+        "datetimetz": [
+          {"sql": "datetime({fraction})", "with": ["fraction"], "max": {"fraction": 6}, "note": "no type with an offset: stored in UTC"},
+          {"sql": "datetime(6)", "with": ["fraction"], "note": "a second has 6 digits at most; no type with an offset: stored in UTC"},
+          {"sql": "datetime(6)", "note": "no type with an offset: stored in UTC"}
+        ],
+        "binary": [
+          {"sql": "varbinary({length})", "with": ["length"], "max": {"length": 16000}},
+          {"sql": "varbinary(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "longblob"}
+        ],
+        "array": {"sql": "json", "note": "no arrays: kept as JSON text"}
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "backslash_doubled": true,
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "utc, left out",
+        "binary": "x'{}'",
+        "array": "json"
+      },
+      "default_by": {"now": "current_timestamp({fraction})", "today": "(current_date)", "uuid": "(uuid())"},
+      "default_in_parentheses": "(tiny|medium|long)?(text|blob)|json",
+      "identity": {"column": "{name} {type} auto_increment", "key": "key ({name})"},
+      "comments": {"in_table": " comment={text}", "in_column": " comment {text}"},
+      "after_table": " default charset=utf8mb4 collate=utf8mb4_bin",
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "after_data",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["restrict", "cascade", "set-null"],
+        "check_named": true,
+        "foreign_key_named": true,
+        "on_delete_not_on": ["set-null: required"],
+        "max_bytes": {"total": 3072, "character": 4},
+        "not_in_keys": "json|(tiny|medium|long)?(text|blob)"
+      }
+    },
+    "mariadb": {
+      "name": "MariaDB",
+      "tested": "11.8.10",
+      "quote": ["`", "`"],
+      "name_max": {"length": 64, "in": "characters"},
+      "types": {
+        "byte": "tinyint",
+        "byte unsigned": "tinyint unsigned",
+        "short": "smallint",
+        "short unsigned": "smallint unsigned",
+        "int": "int",
+        "int unsigned": "int unsigned",
+        "long": "bigint",
+        "long unsigned": "bigint unsigned",
+        "decimal": [
+          {"sql": "decimal({precision},{scale})", "max": {"precision": 65, "scale": 30}, "with": ["precision"]},
+          {"sql": "varchar(200)", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "decimal(65,30)", "note": "decimal without a size: decimal(65,30) assumed"}
+        ],
+        "string": [
+          {"sql": "varchar({length})", "with": ["length"], "max": {"length": 16000}},
+          {"sql": "varchar(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "longtext"}
+        ],
+        "float": "float",
+        "double": "double",
+        "boolean": "boolean",
+        "date": "date",
+        "uuid": "uuid",
+        "json": "json",
+        "time": [
+          {"sql": "time({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "time(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "time(6)"}
+        ],
+        "datetime": [
+          {"sql": "datetime({fraction})", "with": ["fraction"], "max": {"fraction": 6}},
+          {"sql": "datetime(6)", "with": ["fraction"], "note": "a second has 6 digits at most"},
+          {"sql": "datetime(6)"}
+        ],
+        "datetimetz": [
+          {"sql": "datetime({fraction})", "with": ["fraction"], "max": {"fraction": 6}, "note": "no type with an offset: stored in UTC"},
+          {"sql": "datetime(6)", "with": ["fraction"], "note": "a second has 6 digits at most; no type with an offset: stored in UTC"},
+          {"sql": "datetime(6)", "note": "no type with an offset: stored in UTC"}
+        ],
+        "binary": [
+          {"sql": "varbinary({length})", "with": ["length"], "max": {"length": 16000}},
+          {"sql": "varbinary(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "longblob"}
+        ],
+        "array": {"sql": "json", "note": "no arrays: kept as JSON text"}
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "backslash_doubled": true,
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "utc, left out",
+        "binary": "x'{}'",
+        "array": "json"
+      },
+      "default_by": {"now": "current_timestamp({fraction})", "today": "(current_date)", "uuid": "(uuid())"},
+      "default_in_parentheses": "(tiny|medium|long)?(text|blob)|json",
+      "identity": {"column": "{name} {type} auto_increment", "key": "key ({name})"},
+      "comments": {"in_table": " comment={text}", "in_column": " comment {text}"},
+      "after_table": " default charset=utf8mb4 collate=utf8mb4_bin",
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "after_data",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["restrict", "cascade", "set-null"],
+        "foreign_key_named": true,
+        "on_delete_not_on": ["set-null: required"],
+        "max_bytes": {"total": 3072, "character": 4},
+        "not_in_keys": "json|(tiny|medium|long)?(text|blob)"
+      }
+    },
+    "mssql": {
+      "name": "Microsoft SQL Server",
+      "tested": "2022 CU28",
+      "quote": ["[", "]"],
+      "name_max": {"length": 128, "in": "characters"},
+      "types": {
+        "byte": "smallint",
+        "byte unsigned": "tinyint",
+        "short": "smallint",
+        "short unsigned": "int",
+        "int": "int",
+        "int unsigned": "bigint",
+        "long": "bigint",
+        "long unsigned": "decimal(20)",
+        "decimal": [
+          {"sql": "decimal({precision},{scale})", "max": {"precision": 38}, "with": ["precision"]},
+          {"sql": "varchar(200)", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "decimal(38,10)", "note": "decimal without a size: decimal(38,10) assumed"}
+        ],
+        "string": [
+          {"sql": "nvarchar({length})", "with": ["length"], "max": {"length": 4000}},
+          {"sql": "nvarchar(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "nvarchar(max)"}
+        ],
+        "float": "real",
+        "double": "float",
+        "boolean": "bit",
+        "date": "date",
+        "uuid": "uniqueidentifier",
+        "json": "nvarchar(max)",
+        "time": [
+          {"sql": "time({fraction})", "with": ["fraction"], "max": {"fraction": 7}},
+          {"sql": "time(7)", "with": ["fraction"], "note": "a second has 7 digits at most"},
+          {"sql": "time(6)"}
+        ],
+        "datetime": [
+          {"sql": "datetime2({fraction})", "with": ["fraction"], "max": {"fraction": 7}},
+          {"sql": "datetime2(7)", "with": ["fraction"], "note": "a second has 7 digits at most"},
+          {"sql": "datetime2(6)"}
+        ],
+        "datetimetz": [
+          {"sql": "datetimeoffset({fraction})", "with": ["fraction"], "max": {"fraction": 7}},
+          {"sql": "datetimeoffset(7)", "with": ["fraction"], "note": "a second has 7 digits at most"},
+          {"sql": "datetimeoffset(6)"}
+        ],
+        "binary": [
+          {"sql": "varbinary({length})", "with": ["length"], "max": {"length": 8000}},
+          {"sql": "varbinary(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "varbinary(max)"}
+        ],
+        "array": {"sql": "nvarchar(max)", "note": "no arrays: kept as JSON text"}
+      },
+      "literals": {
+        "boolean": ["1", "0"],
+        "string": "N'{}'",
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": "T",
+        "datetimetz": "'{}'",
+        "offset": "+00:00",
+        "binary": "0x{}",
+        "array": "json"
+      },
+      "default_by": {"now": "sysutcdatetime()", "today": "cast(getutcdate() as date)", "uuid": "newid()"},
+      "identity": {"column": "{name} {type} identity(1,1)", "before_data": ["set identity_insert {table} on"], "after_data": ["set identity_insert {table} off"]},
+      "comments": {
+        "table": "exec sp_addextendedproperty 'MS_Description', {text}, 'schema', 'dbo', 'table', {table_text}",
+        "column": "exec sp_addextendedproperty 'MS_Description', {text}, 'schema', 'dbo', 'table', {table_text}, 'column', {name_text}"
+      },
+      "keys": {
+        "primary_key": "ok",
+        "unique": "index where not null",
+        "foreign_key": "after_data",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["cascade", "set-null", "set-default"],
+        "on_delete_not_on": ["identity", "set-null: required", "set-default: required without default"],
+        "one_cascade_path": true,
+        "not_in_keys": ".*\\(max\\)"
+      },
+      "warnings": ["Text is compared without case and without trailing spaces: 'a', 'A' and 'a ' are one key."]
+    },
+    "oracle": {
+      "name": "Oracle Database",
+      "tested": "Free 23.26",
+      "quote": ["\"", "\""],
+      "name_max": {"length": 128, "in": "bytes"},
+      "not_in_names": "\"",
+      "types": {
+        "byte": "number(3)",
+        "byte unsigned": "number(3)",
+        "short": "number(5)",
+        "short unsigned": "number(5)",
+        "int": "number(10)",
+        "int unsigned": "number(10)",
+        "long": "number(19)",
+        "long unsigned": "number(20)",
+        "decimal": [
+          {"sql": "number({precision},{scale})", "max": {"precision": 38}, "with": ["precision"]},
+          {"sql": "clob", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "number"}
+        ],
+        "string": [
+          {"sql": "varchar2({length} char)", "with": ["length"], "max": {"length": 4000}},
+          {"sql": "varchar2(255 char)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "clob"}
+        ],
+        "float": "binary_float",
+        "double": "binary_double",
+        "boolean": "boolean",
+        "date": "date",
+        "uuid": "varchar2(36)",
+        "json": "clob",
+        "time": {"sql": "varchar2(18)", "note": "no type for a time: kept as text"},
+        "datetime": [{"sql": "timestamp({fraction})", "with": ["fraction"]}, {"sql": "timestamp(6)"}],
+        "datetimetz": [
+          {
+            "sql": "timestamp({fraction}) with local time zone",
+            "with": ["fraction"],
+            "key": true,
+            "note": "a key cannot keep the offset: the moment is stored without it"
+          },
+          {"sql": "timestamp(6) with local time zone", "key": true, "note": "a key cannot keep the offset: the moment is stored without it"},
+          {"sql": "timestamp({fraction}) with time zone", "with": ["fraction"]},
+          {"sql": "timestamp(6) with time zone"}
+        ],
+        "binary": [
+          {"sql": "raw({length})", "with": ["length"], "max": {"length": 2000}},
+          {"sql": "raw(255)", "key": true, "note": "a key needs a length: 255 assumed"},
+          {"sql": "blob"}
+        ],
+        "array": {"sql": "clob", "note": "no arrays: kept as JSON text"}
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "date": "date '{}'",
+        "datetime": "timestamp '{}'",
+        "separator": " ",
+        "datetimetz": "timestamp '{}'",
+        "offset": "+00:00 with a space before it",
+        "binary": "hextoraw('{}')",
+        "array": "json"
+      },
+      "default_by": {"now": "current_timestamp", "today": "trunc(current_date)"},
+      "identity": {
+        "column": "{name} {type} generated by default as identity",
+        "after_data": ["alter table {table} modify {name} generated by default as identity (start with limit value)"]
+      },
+      "comments": {"table": "comment on table {table} is {text}", "column": "comment on column {table}.{name} is {text}"},
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "after_data",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["cascade", "set-null"],
+        "not_in_keys": "[cb]lob",
+        "one_index_per_columns": true
+      },
+      "warnings": ["An empty text is null."]
+    },
+    "clickhouse": {
+      "name": "ClickHouse",
+      "tested": "26.12",
+      "quote": ["`", "`"],
+      "types": {
+        "byte": "Int8",
+        "byte unsigned": "UInt8",
+        "short": "Int16",
+        "short unsigned": "UInt16",
+        "int": "Int32",
+        "int unsigned": "UInt32",
+        "long": "Int64",
+        "long unsigned": "UInt64",
+        "decimal": [
+          {"sql": "Decimal({precision},{scale})", "max": {"precision": 76}, "with": ["precision"]},
+          {"sql": "String", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "Decimal(38,10)", "note": "decimal without a size: Decimal(38,10) assumed"}
+        ],
+        "string": [{"sql": "String", "with": ["length"], "note": "the length is not limited"}, {"sql": "String"}],
+        "float": "Float32",
+        "double": "Float64",
+        "boolean": "Bool",
+        "date": "Date32",
+        "uuid": "UUID",
+        "json": "String",
+        "time": {"sql": "String", "note": "no type for a time: kept as text"},
+        "datetime": [{"sql": "DateTime64({fraction},'UTC')", "with": ["fraction"]}, {"sql": "DateTime64(6,'UTC')"}],
+        "datetimetz": [{"sql": "DateTime64({fraction},'UTC')", "with": ["fraction"]}, {"sql": "DateTime64(6,'UTC')"}],
+        "binary": "String",
+        "array": "Array(Nullable({type}))"
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "backslash_doubled": true,
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "utc, left out",
+        "binary": "unhex('{}')",
+        "array": "[]"
+      },
+      "default_by": {"now": "now64(6)", "today": "today()", "uuid": "generateUUIDv4()"},
+      "identity": {"note": "no numbering of new records"},
+      "comments": {"in_table": " comment {text}", "in_column": " comment {text}"},
+      "after_table": " engine=MergeTree order by {key}",
+      "keys": {"primary_key": "none", "unique": "none", "foreign_key": "none", "index": "none", "check": "after_data", "on_delete": []},
+      "not_null": {"nullable": "Nullable({type})", "except": "Array"},
+      "warnings": ["A null array becomes an empty one.", "A decimal with too many digits is cut, not rounded.", "Keys are not checked."]
+    },
+    "duckdb": {
+      "name": "DuckDB",
+      "tested": "2.0.1",
+      "quote": ["\"", "\""],
+      "types": {
+        "byte": "tinyint",
+        "byte unsigned": "utinyint",
+        "short": "smallint",
+        "short unsigned": "usmallint",
+        "int": "integer",
+        "int unsigned": "uinteger",
+        "long": "bigint",
+        "long unsigned": "ubigint",
+        "decimal": [
+          {"sql": "decimal({precision},{scale})", "max": {"precision": 38}, "with": ["precision"]},
+          {"sql": "varchar(200)", "with": ["precision"], "note": "more digits than the database has: kept as text"},
+          {"sql": "decimal(38,10)", "note": "decimal without a size: decimal(38,10) assumed"}
+        ],
+        "string": [{"sql": "varchar({length})", "with": ["length"], "note": "the length is not limited"}, {"sql": "varchar"}],
+        "float": "float",
+        "double": "double",
+        "boolean": "boolean",
+        "date": "date",
+        "uuid": "uuid",
+        "json": "json",
+        "time": "time",
+        "datetime": "timestamp",
+        "datetimetz": "timestamptz",
+        "binary": "blob",
+        "array": "{type}[]"
+      },
+      "literals": {
+        "boolean": ["true", "false"],
+        "string": "'{}'",
+        "special_numbers": "'{}'",
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "+00:00",
+        "binary": "from_hex('{}')",
+        "array": "[]"
+      },
+      "default_by": {"now": "current_timestamp", "today": "current_date", "uuid": "uuid()"},
+      "identity": {
+        "before": ["create sequence {sequence}"],
+        "column": "{name} {type} default nextval({sequence_text})",
+        "note": "the counter starts at 1: create the sequence with start after the largest value"
+      },
+      "comments": {"table": "comment on table {table} is {text}", "column": "comment on column {table}.{name} is {text}"},
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "in_table, target first",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": [],
+        "not_in_keys": ".*\\[\\]"
+      },
+      "warnings": ["Load tables that are referred to first; a table that refers to itself needs its records in order."]
+    },
+    "sqlite": {
+      "name": "SQLite",
+      "tested": "3.46.1",
+      "quote": ["\"", "\""],
+      "types": {
+        "byte": "integer",
+        "byte unsigned": "integer",
+        "short": "integer",
+        "short unsigned": "integer",
+        "int": "integer",
+        "int unsigned": "integer",
+        "long": "integer",
+        "long unsigned": {"sql": "numeric", "note": "numbers above 9223372036854775807 lose digits"},
+        "decimal": [
+          {"sql": "numeric({precision},{scale})", "with": ["precision"], "note": "numbers of more than 15 digits lose the rest"},
+          {"sql": "numeric", "note": "numbers of more than 15 digits lose the rest"}
+        ],
+        "string": [{"sql": "varchar({length})", "with": ["length"], "note": "the length is not limited"}, {"sql": "text"}],
+        "float": "real",
+        "double": "real",
+        "boolean": "boolean",
+        "date": "text",
+        "uuid": "text",
+        "json": "text",
+        "time": "text",
+        "datetime": "text",
+        "datetimetz": "text",
+        "binary": "blob",
+        "array": {"sql": "text", "note": "no arrays: kept as JSON text"}
+      },
+      "literals": {
+        "boolean": ["1", "0"],
+        "string": "'{}'",
+        "date": "'{}'",
+        "datetime": "'{}'",
+        "separator": " ",
+        "datetimetz": "'{}'",
+        "offset": "+00:00",
+        "binary": "x'{}'",
+        "array": "json"
+      },
+      "default_by": {"now": "current_timestamp", "today": "current_date"},
+      "identity": {"column": "{name} integer primary key autoincrement", "only_primary_key": true},
+      "comments": {"note": "no comments"},
+      "keys": {
+        "primary_key": "ok",
+        "unique": "ok",
+        "foreign_key": "in_table",
+        "index": "after_data",
+        "check": "in_table",
+        "on_delete": ["restrict", "cascade", "set-null", "set-default"]
+      },
+      "warnings": ["Any type name is accepted and values are not checked."]
+    }
+  }
+}

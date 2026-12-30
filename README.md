@@ -74,16 +74,14 @@ for q in txtab.statements(doc, s): ...         # the same with INSERT statements
 
 Dialects: postgres, mysql, mariadb, mssql, oracle, clickhouse, duckdb, sqlite. A file may come from anyone: look at `doc.sql` before you run what is written in it.
 
-## Build from source
+## Vocabularies
 
-The code is driven by the vocabularies of the specification: [core.json](https://texttables.dev/spec/core.json), [extensions.json](https://texttables.dev/spec/extensions.json) and [ddl.json](https://texttables.dev/spec/ddl.json). There is no copy of them in this repository. Download them after cloning, and again when the specification changes:
+The code is driven by the vocabularies of the specification: [core.json](https://texttables.dev/spec/core.json), [extensions.json](https://texttables.dev/spec/extensions.json) and [ddl.json](https://texttables.dev/spec/ddl.json). Copies of them are in `src/txtab/data`. To take new versions when the specification changes:
 
 ```sh
 scripts/fetch-spec.sh
 powershell -ExecutionPolicy Bypass -File scripts/fetch-spec.ps1   # Windows
 ```
-
-A built package has them inside.
 
 ## Tests
 
@@ -102,4 +100,4 @@ They run the fixtures of the specification from `../texttables`, or from `$TXTAB
 | `write.py`, `edit.py`, `describe.py` | A new file, a changed file, a description of a CSV |
 | `ddl.py` | SQL |
 | `document.py` | Markdown |
-| `data/` | `core.json`, `extensions.json`, `ddl.json`: the vocabularies, downloaded by `scripts/fetch-spec` |
+| `data/` | `core.json`, `extensions.json`, `ddl.json`: the vocabularies, updated by `scripts/fetch-spec` |

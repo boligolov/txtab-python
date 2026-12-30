@@ -6,6 +6,3 @@ dist/
 .pytest_cache/
 .venv/
 .idea/
-
-# vocabularies of the specification: scripts/fetch-spec downloads them
-/src/txtab/data/

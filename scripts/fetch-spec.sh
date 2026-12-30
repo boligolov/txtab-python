@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the vocabularies of the specification to src/txtab/data/. They are not kept in this repository.
+# Downloads the vocabularies of the specification to src/txtab/data/. Run it to update them.
 # From another address, such as a local copy of the site: scripts/fetch-spec.sh http://localhost:8000/spec
 set -euo pipefail
 
