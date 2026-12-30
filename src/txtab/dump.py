@@ -264,7 +264,8 @@ class _Postgres(_Reader):
 
         def rows() -> Iterator[tuple]:
             what = ", ".join(c.get("expr") or f"{name(c['column'], 'postgres')}::text" for c in columns)
-            order = f" order by {', '.join(name(c, 'postgres') for c in pk)}" if pk else ""
+            # a bare name would be the text that is selected, and 10 would come before 2
+            order = f" order by {', '.join(name(table, 'postgres') + '.' + name(c, 'postgres') for c in pk)}" if pk else ""
             return self.db.stream(f"select {what} from {name(table, 'postgres')}{order}")
         return self.new(table, columns, {"primary-key": self.keys(table, pk) or None, "description": self.one_line(about)}, lines, rows)
 
