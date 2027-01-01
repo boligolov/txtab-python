@@ -1,0 +1,52 @@
+# The package for PyPI.
+# A tag such as v1.0.0-beta.1 tests, builds and publishes it. Started by hand, it only tests and builds.
+# No stored token: PyPI trusts this file and the environment "pypi" (Trusted Publishers in the PyPI settings).
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install build twine
+      - run: python -m build
+      - run: python -m twine check --strict dist/*
+      # 1.0.0-beta.1 in the tag and 1.0.0b1 in the package are the same version
+      - name: The tag is the version of the package
+        if: github.ref_type == 'tag'
+        run: |
+          pip install dist/*.whl
+          python -c 'import os, txtab; from importlib.metadata import version; from packaging.version import Version as V; tag = V(os.environ["GITHUB_REF_NAME"]); assert tag == V(version("txtab")) == V(txtab.__version__), (tag, version("txtab"), txtab.__version__)'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
