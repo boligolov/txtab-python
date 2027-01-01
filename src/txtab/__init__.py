@@ -14,7 +14,7 @@ from .parse import Doc, Table
 from .reader import load, parse, parse_archive, peek
 from .write import NewTable, WriteError, identifier, write_file, write_tables
 
-__version__ = "1.0.0.dev0"
+__version__ = "1.0.0b1"
 SPEC_VERSION = "1"
 
 __all__ = ["CODES", "DdlError", "Diagnostic", "Doc", "Editor", "NewTable", "Script", "Table", "WriteError", "describe", "identifier", "load", "markdown", "matches",

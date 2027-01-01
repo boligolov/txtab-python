@@ -6,7 +6,7 @@ Python library for **Text Tables** (`.txtab`), CSV that describes itself. It rea
 - The `txtab` command, with backup and restore of databases, is in [txtab-rust](https://github.com/boligolov/txtab-rust).
 
 ```sh
-pip install -e .                       # from a checkout
+pip install --pre txtab
 ```
 
 ## Read and check
