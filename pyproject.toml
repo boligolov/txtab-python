@@ -22,7 +22,7 @@ dependencies = []
 test = ["pytest>=7"]
 
 [project.urls]
-Homepage = "https://texttables.dev"
+Homepage = "https://txtab.dev"
 Specification = "https://github.com/boligolov/txtab"
 
 [tool.setuptools.packages.find]
