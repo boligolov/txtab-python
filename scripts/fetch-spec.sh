@@ -3,7 +3,7 @@
 # From another address, such as a local copy of the site: scripts/fetch-spec.sh http://localhost:8000/spec
 set -euo pipefail
 
-url=${1:-https://texttables.dev/spec}
+url=${1:-https://txtab.dev/spec}
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$root/src/txtab/data
 

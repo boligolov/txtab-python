@@ -1,5 +1,5 @@
 {
-  "$schema": "https://texttables.dev/spec/ddl.schema.json",
+  "$schema": "https://txtab.dev/spec/ddl.schema.json",
   "format": "texttables",
   "version": "1",
   "status": "draft",

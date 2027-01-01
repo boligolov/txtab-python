@@ -1,6 +1,6 @@
 # Downloads the vocabularies of the specification to src/txtab/data/. Run it to update them.
 # From another address, such as a local copy of the site: scripts/fetch-spec.ps1 http://localhost:8000/spec
-param([string]$Url = 'https://texttables.dev/spec')
+param([string]$Url = 'https://txtab.dev/spec')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # Windows PowerShell downloads slowly with it
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
